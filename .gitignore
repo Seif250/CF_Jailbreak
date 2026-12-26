@@ -1,0 +1,9 @@
+﻿# build output and logs
+dist/
+bin/
+obj/
+*.exe
+*.pdb
+*.log
+*.user
+.vs/

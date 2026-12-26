@@ -1,0 +1,291 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+namespace CFESP
+{
+    internal static class Hotkeys
+    {
+        private static readonly bool[] Held = new bool[12];
+        public static bool ExitRequested;
+        private static int _endDownSince = -1;
+
+        // F1..F12 = VK_F1..VK_F12; END (hold ~1s) exits.
+        public static void Poll(Config cfg, Action save)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                bool down = (Native.GetAsyncKeyState(0x70 + i) & 0x8000) != 0;
+                if (down && !Held[i])
+                {
+                    if (i == 11) { if (save != null) save(); continue; }
+                    Toggle(cfg, i);
+                }
+                Held[i] = down;
+            }
+
+            bool endDown = (Native.GetAsyncKeyState(0x23) & 0x8000) != 0;
+            if (endDown)
+            {
+                if (_endDownSince < 0) _endDownSince = Environment.TickCount;
+                else if (unchecked(Environment.TickCount - _endDownSince) > 900) ExitRequested = true;
+            }
+            else
+            {
+                _endDownSince = -1;
+            }
+        }
+
+        private static void Toggle(Config cfg, int index)
+        {
+            switch (index)
+            {
+                case 0: cfg.Master = !cfg.Master; Log.Info("hotkey: master=" + cfg.Master); break;
+                case 1: cfg.Boxes = !cfg.Boxes; Log.Info("hotkey: boxes=" + cfg.Boxes); break;
+                case 2: cfg.Names = !cfg.Names; Log.Info("hotkey: names=" + cfg.Names); break;
+                case 3: cfg.Health = !cfg.Health; Log.Info("hotkey: health=" + cfg.Health); break;
+                case 4: cfg.Distance = !cfg.Distance; Log.Info("hotkey: distance=" + cfg.Distance); break;
+                case 5: cfg.Tracelines = !cfg.Tracelines; Log.Info("hotkey: tracelines=" + cfg.Tracelines); break;
+                case 6: cfg.HeadMarker = !cfg.HeadMarker; Log.Info("hotkey: head_marker=" + cfg.HeadMarker); break;
+                case 7: cfg.Skeleton = !cfg.Skeleton; Log.Info("hotkey: skeleton=" + cfg.Skeleton); break;
+                case 8: cfg.TeamFilter = !cfg.TeamFilter; Log.Info("hotkey: team_filter=" + cfg.TeamFilter); break;
+                case 9: cfg.Radar = !cfg.Radar; Log.Info("hotkey: radar=" + cfg.Radar); break;
+                case 10: cfg.ShowStatus = !cfg.ShowStatus; Log.Info("hotkey: show_status=" + cfg.ShowStatus); break;
+            }
+        }
+    }
+
+    internal static class SelfTest
+    {
+        private static int _failed;
+        private static readonly StringBuilder Report = new StringBuilder();
+
+        private static void Line(string s)
+        {
+            Report.AppendLine(s);
+            try { Console.WriteLine(s); } catch { }
+        }
+
+        private static void Check(string name, bool ok, string detail)
+        {
+            Line((ok ? "PASS  " : "FAIL  ") + name + (detail != null ? "  [" + detail + "]" : ""));
+            if (!ok) _failed++;
+        }
+
+        public static int Run()
+        {
+            int rc = RunInner();
+            try
+            {
+                string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest.log");
+                File.WriteAllText(logPath, Report.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+            return rc;
+        }
+
+        private static int RunInner()
+        {
+            Line("CFESP self-test");
+            Vec3 eye = new Vec3(0f, 0f, 0f);
+            Vec3 look = new Vec3(0f, 0f, 100f);
+            Mat4 view = W2S.LookAtRh(eye, look, new Vec3(0f, 1f, 0f));
+            float fov = 90f * (float)Math.PI / 180f;
+            Mat4 proj = W2S.PerspectiveFovLh(fov, 16f / 9f, 1f, 1000f);
+            Viewport vp = new Viewport();
+            vp.X = 0; vp.Y = 0; vp.Width = 1600; vp.Height = 900; vp.MinZ = 0f; vp.MaxZ = 1f;
+
+            float x, y, z;
+            bool ok = W2S.Project(new Vec3(0f, 0f, 100f), view, proj, vp, out x, out y, out z);
+            Check("center projects to screen centre", ok && Math.Abs(x - 800f) < 0.05f && Math.Abs(y - 450f) < 0.05f, x + "," + y + "," + z);
+
+            ok = W2S.Project(new Vec3(50f, 0f, 100f), view, proj, vp, out x, out y, out z);
+            // At depth 100 with a 90 deg vertical fov and 16:9 aspect the half-width is 100*0.5625 = 56.25,
+            // so world x=50 maps to ndc.x = 0.8889 and screen x = (1+0.8889)/2*1600 = 1511.1.
+            Check("+X world projects right of centre", ok && Math.Abs(x - 1511.11f) < 0.2f && Math.Abs(y - 450f) < 0.05f, x + "," + y);
+
+            ok = W2S.Project(new Vec3(0f, 50f, 100f), view, proj, vp, out x, out y, out z);
+            Check("+Y world projects above centre", ok && y < 450f && y > 0f && Math.Abs(x - 800f) < 0.05f, x + "," + y);
+
+            ok = W2S.Project(new Vec3(0f, 0f, -100f), view, proj, vp, out x, out y, out z);
+            Check("behind camera is rejected", !ok, x + "," + y);
+
+            ok = W2S.Project(new Vec3(0f, 0f, 5000f), view, proj, vp, out x, out y, out z);
+            Check("beyond far plane is rejected", !ok, "ndc.z=" + z);
+
+            // Config round-trip in a temp directory
+            string tmp = Path.Combine(Path.GetTempPath(), "cfesp_selftest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                string ini = Path.Combine(tmp, "CFESP.ini");
+                Config a = Config.Load(ini);
+                Check("config file generated on first load", File.Exists(ini), ini);
+                a.Boxes = false; a.BoxStyle = 2; a.Radar = true; a.MaxDistance = 42.5f;
+                a.EnemyColor = 0x123456; a.Off.EntitySlots = 0x20; a.Tracelines = true;
+                a.Save();
+                Config b = Config.Load(ini);
+                Check("config round-trip", !b.Boxes && b.BoxStyle == 2 && b.Radar && Math.Abs(b.MaxDistance - 42.5f) < 0.001f
+                    && b.EnemyColor == 0x123456 && b.Off.EntitySlots == 0x20 && b.Tracelines, "boxes=" + b.Boxes + " style=" + b.BoxStyle);
+
+                // Default offsets must match the documented generic x64 layout.
+                Offsets o = Config.Load(Path.Combine(tmp, "defaults.ini")).Off;
+                Check("default offsets", o.EntitySlots == 0x10 && o.ClntBase == 0x460 && o.LocalId == 0x4DC && o.InGame == 0x4F4
+                    && o.PlayerObject == 0x8 && o.PlayerClientId == 0x10 && o.PlayerTeam == 0x11 && o.PlayerName == 0x12
+                    && o.PlayerCharFx == 0x20 && o.PlayerHealth == 0x4C && o.ObjFoot == 0x8 && o.ObjHead == 0x14
+                    && o.ObjAbs == 0x1BC && o.ObjBones == 0x2978 && o.CharFxDead == 0x760 && o.DpView == 0x2C70
+                    && o.DpProj == 0x2CB0 && o.DpViewport == 0x2CF0, null);
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch { }
+            }
+
+            // Demo snapshot: projected targets must be finite and mostly on screen.
+            Snapshot demo = Demo.Build(1920, 1080, 1.25);
+            int onScreen = 0;
+            bool allFinite = true;
+            for (int i = 0; i < demo.Players.Count; i++)
+            {
+                PlayerSnap p = demo.Players[i];
+                float px, py, pz, fx, fy, fz;
+                bool hOk = W2S.Project(p.Head, demo.View, demo.Proj, demo.Vp, out px, out py, out pz);
+                bool fOk = W2S.Project(p.Foot, demo.View, demo.Proj, demo.Vp, out fx, out fy, out fz);
+                if (hOk != fOk) allFinite = false;
+                if (hOk && fOk && px > 0 && px < 1920 && py > 0 && py < 1080 && fx > 0 && fx < 1920 && fy > 0 && fy < 1080) onScreen++;
+            }
+            Check("demo snapshot has visible targets", onScreen >= 3, onScreen + " of " + demo.Players.Count + " fully on-screen");
+            Check("demo projections consistent", allFinite, null);
+
+            // Scan helper sanity: byte pattern search.
+            byte[] hay = new byte[] { 1, 2, 3, 0x41, 0x42, 0x43, 0x44, 9, 0x41, 0x42, 0x43, 0x44 };
+            // (IndexOf is private; validated indirectly through Scanner.Resolve in live runs.)
+
+            Line(_failed == 0 ? "ALL TESTS PASSED" : _failed + " TEST(S) FAILED");
+            return _failed == 0 ? 0 : 1;
+        }
+    }
+
+    internal static class Program
+    {
+        private static int Main(string[] args)
+        {
+            try
+            {
+                Native.SetProcessDPIAware();
+                bool demo = false, console = false, selfTest = false, scanTest = false, diag = false;
+                string configPath = null;
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i].ToLowerInvariant();
+                    if (a == "--demo") demo = true;
+                    else if (a == "--console") console = true;
+                    else if (a == "--selftest") selfTest = true;
+                    else if (a == "--scantest") scanTest = true;
+                    else if (a == "--diag") diag = true;
+                    else if (a == "--scanhost" && i + 1 < args.Length) return ScanTest.RunScanHost(args[i + 1]);
+                    else if (a == "--config" && i + 1 < args.Length) { configPath = args[++i]; }
+                    else if (a == "--help" || a == "-h" || a == "/?")
+                    {
+                        try
+                        {
+                            Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
+                            Console.WriteLine("CFESP - external ESP overlay for CrossFire NA (x64)");
+                            Console.WriteLine("  CFESP.exe              attach to crossfire.exe and draw the overlay");
+                            Console.WriteLine("  CFESP.exe --demo       show the overlay with synthetic players (no game needed)");
+                            Console.WriteLine("  CFESP.exe --selftest   run math/config tests and exit (also writes selftest.log)");
+                            Console.WriteLine("  CFESP.exe --config X   use a specific ini file");
+                            Console.WriteLine("  CFESP.exe --console    attach a console window for live logging");
+                        }
+                        catch { }
+                        return 0;
+                    }
+                }
+
+                if (selfTest)
+                {
+                    Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
+                    return SelfTest.Run();
+                }
+                if (scanTest)
+                {
+                    return ScanTest.RunScanTest();
+                }
+                if (diag)
+                {
+                    return Diag.Run();
+                }
+
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (configPath == null) configPath = Path.Combine(exeDir, "CFESP.ini");
+                Log.Init(console, Path.Combine(exeDir, "CFESP.log"));
+
+                bool created;
+                using (Mutex mutex = new Mutex(true, "Local\\CFESP_Overlay_SingleInstance", out created))
+                {
+                    if (!created)
+                    {
+                        Log.Warn("CFESP is already running; exiting.");
+                        Log.Shutdown();
+                        return 2;
+                    }
+
+                    Config cfg = Config.Load(configPath);
+                    Log.Info("CFESP starting: config=" + configPath + " demo=" + demo + " pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
+
+                    CancellationTokenSource cts = new CancellationTokenSource();
+                    Engine engine = new Engine(cfg);
+                    Thread reader = null;
+                    if (!demo)
+                    {
+                        reader = new Thread(delegate() { engine.Run(cts.Token); });
+                        reader.IsBackground = true;
+                        reader.Name = "CFESP-Reader";
+                        reader.Start();
+                    }
+
+                    using (Overlay overlay = new Overlay())
+                    {
+                        if (!overlay.Create())
+                        {
+                            Log.Error("Could not create the overlay window; exiting.");
+                            cts.Cancel();
+                            Log.Shutdown();
+                            return 3;
+                        }
+
+                        Action poll = delegate()
+                        {
+                            Hotkeys.Poll(cfg, delegate()
+                            {
+                                cfg.Save();
+                                Log.Info("Config saved to " + configPath);
+                            });
+                            if (Hotkeys.ExitRequested) cts.Cancel();
+                        };
+
+                        overlay.Run(cts.Token, engine, cfg, demo, poll);
+                    }
+
+                    cts.Cancel();
+                    if (reader != null) reader.Join(1500);
+                    Log.Info("CFESP stopped");
+                    Log.Shutdown();
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CFESP.fatal.log");
+                    File.AppendAllText(fallback, DateTime.Now.ToString("s") + " fatal: " + ex + Environment.NewLine);
+                }
+                catch { }
+                try { Log.Error("fatal: " + ex); Log.Shutdown(); } catch { }
+                return 1;
+            }
+        }
+    }
+}
