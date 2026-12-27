@@ -81,12 +81,23 @@ namespace CFESP
         public float RadarRange = 50f;
         public int RadarSize = 150;
 
+        // [aimbot]
+        public bool AimEnabled = false;
+        public int AimKey = 0x02;         // virtual-key code: 1=LMB, 2=RMB, 4=MMB, 5/6=Mouse4/5, or any VK
+        public int AimSmooth = 3;         // 1 = fastest .. 20 = slowest
+        public int AimTarget = 0;         // 0 = head, 1 = chest
+        public bool DrawFov = true;
+        public int FovSize = 150;         // radius in client pixels around screen centre
+        public bool RecoilControl = false;
+        public int RecoilStrength = 35;   // 0..100 %
+
         // [colors] 0xRRGGBB
         public int EnemyColor = 0xFF4040;
         public int AllyColor = 0x50DC78;
         public int NameColor = 0xFFFFFF;
         public int LineColor = 0xFFFFFF;
         public int HeadColor = 0xFFFFFF;
+        public int FovColor = 0xF0B43C;
 
         public Offsets Off = new Offsets();
 
@@ -159,6 +170,17 @@ namespace CFESP
                     else if (key == "radar_range") RadarRange = ParseFloat(val, RadarRange);
                     else if (key == "radar_size") RadarSize = ParseInt(val, RadarSize);
                 }
+                else if (section == "aimbot")
+                {
+                    if (key == "aim_enabled") AimEnabled = ParseBool(val, AimEnabled);
+                    else if (key == "aim_key") AimKey = ParseKey(val, AimKey);
+                    else if (key == "aim_smooth") AimSmooth = ParseInt(val, AimSmooth);
+                    else if (key == "aim_target") AimTarget = ParseTarget(val, AimTarget);
+                    else if (key == "draw_fov") DrawFov = ParseBool(val, DrawFov);
+                    else if (key == "fov_size") FovSize = ParseInt(val, FovSize);
+                    else if (key == "recoil_control") RecoilControl = ParseBool(val, RecoilControl);
+                    else if (key == "recoil_strength") RecoilStrength = ParseInt(val, RecoilStrength);
+                }
                 else if (section == "colors")
                 {
                     if (key == "enemy") EnemyColor = ParseColor(val, EnemyColor);
@@ -166,6 +188,7 @@ namespace CFESP
                     else if (key == "name") NameColor = ParseColor(val, NameColor);
                     else if (key == "line") LineColor = ParseColor(val, LineColor);
                     else if (key == "head") HeadColor = ParseColor(val, HeadColor);
+                    else if (key == "fov") FovColor = ParseColor(val, FovColor);
                 }
                 else if (section == "offsets")
                 {
@@ -207,14 +230,22 @@ namespace CFESP
             if (RadarSize < 60) RadarSize = 60;
             if (RadarSize > 600) RadarSize = 600;
             if (RadarRange < 5f) RadarRange = 5f;
+            if (AimKey < 1 || AimKey > 254) AimKey = 0x02;
+            if (AimSmooth < 1) AimSmooth = 1;
+            if (AimSmooth > 20) AimSmooth = 20;
+            if (AimTarget < 0 || AimTarget > 1) AimTarget = 0;
+            if (FovSize < 20) FovSize = 20;
+            if (FovSize > 2000) FovSize = 2000;
+            if (RecoilStrength < 0) RecoilStrength = 0;
+            if (RecoilStrength > 100) RecoilStrength = 100;
         }
 
         public void Save()
         {
             StringBuilder sb = new StringBuilder();
             CultureInfo inv = CultureInfo.InvariantCulture;
-            sb.AppendLine("# CFESP configuration. Generated on first run; edit while the overlay is closed");
-            sb.AppendLine("# or change toggles in-game with the function keys and press F12 to save.");
+            sb.AppendLine("# AppHost configuration. Generated on first run; edit while the overlay is closed");
+            sb.AppendLine("# or change ESP toggles in-game with the function keys and press F12 to save.");
             sb.AppendLine();
             sb.AppendLine("[general]");
             sb.AppendLine("data_hz=" + DataHz.ToString(inv));
@@ -241,12 +272,23 @@ namespace CFESP
             sb.AppendLine("radar_range=" + RadarRange.ToString("0.##", inv));
             sb.AppendLine("radar_size=" + RadarSize.ToString(inv));
             sb.AppendLine();
+            sb.AppendLine("[aimbot]");
+            sb.AppendLine("aim_enabled=" + B(AimEnabled) + "      # hold aim_key to pull the mouse toward the target");
+            sb.AppendLine("aim_key=" + AimKey.ToString(inv) + "           # 1=LMB 2=RMB 4=MMB 5/6=Mouse4/5, or any virtual-key code");
+            sb.AppendLine("aim_smooth=" + AimSmooth.ToString(inv) + "        # 1 = fastest .. 20 = slowest");
+            sb.AppendLine("aim_target=" + AimTarget.ToString(inv) + "        # 0=head 1=chest");
+            sb.AppendLine("draw_fov=" + B(DrawFov));
+            sb.AppendLine("fov_size=" + FovSize.ToString(inv) + "          # circle radius in client pixels");
+            sb.AppendLine("recoil_control=" + B(RecoilControl) + "    # mouse-based recoil compensation while firing");
+            sb.AppendLine("recoil_strength=" + RecoilStrength.ToString(inv) + "   # 0..100 %");
+            sb.AppendLine();
             sb.AppendLine("[colors]               # RRGGBB");
             sb.AppendLine("enemy=" + EnemyColor.ToString("X6"));
             sb.AppendLine("ally=" + AllyColor.ToString("X6"));
             sb.AppendLine("name=" + NameColor.ToString("X6"));
             sb.AppendLine("line=" + LineColor.ToString("X6"));
             sb.AppendLine("head=" + HeadColor.ToString("X6"));
+            sb.AppendLine("fov=" + FovColor.ToString("X6"));
             sb.AppendLine();
             sb.AppendLine("[offsets]              # generic x64 CrossFire layout; change only for a new game build");
             sb.AppendLine("shell_global_rva=0x" + Off.ShellGlobalRva.ToString("X") + "      # 0 = auto (scan for IClientShell.Default)");
@@ -357,6 +399,25 @@ namespace CFESP
             if (v < 0) return 0;
             if (v > 255) return 255;
             return v;
+        }
+
+        public static int ParseKey(string s, int def)
+        {
+            s = s.Trim().ToLowerInvariant();
+            if (s == "lmb" || s == "mouse1" || s == "mouse 1" || s == "left") return 0x01;
+            if (s == "rmb" || s == "mouse2" || s == "mouse 2" || s == "right") return 0x02;
+            if (s == "mmb" || s == "mouse3" || s == "mouse 3" || s == "middle") return 0x04;
+            if (s == "mouse4" || s == "mouse 4" || s == "x1" || s == "xbutton1") return 0x05;
+            if (s == "mouse5" || s == "mouse 5" || s == "x2" || s == "xbutton2") return 0x06;
+            return ParseInt(s, def);
+        }
+
+        private static int ParseTarget(string s, int def)
+        {
+            s = s.Trim().ToLowerInvariant();
+            if (s == "head" || s == "0") return 0;
+            if (s == "chest" || s == "body" || s == "1") return 1;
+            return ParseInt(s, def);
         }
     }
 }

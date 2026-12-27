@@ -266,6 +266,8 @@ namespace CFESP
                                 }
                             }
                         }
+                        // Mouse-based aim assist / recoil compensation only while the game is foreground.
+                        if (show) Aimbot.Update(snap, cfg, ow, oh);
                     }
 
                     if (!show)

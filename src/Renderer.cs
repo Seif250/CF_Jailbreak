@@ -50,6 +50,8 @@ namespace CFESP
                 float ox = (width - s.Vp.Width * sc) * 0.5f;
                 float oy = (height - s.Vp.Height * sc) * 0.5f;
 
+                if (cfg.DrawFov) DrawFov(g, width, height, cfg);
+
                 if (cfg.Master)
                 {
                     for (int i = 0; i < s.Players.Count; i++)
@@ -59,11 +61,43 @@ namespace CFESP
                     if (cfg.Radar) DrawRadar(g, width, height, s, cfg);
                 }
             }
+            else if (demo && cfg.DrawFov)
+            {
+                DrawFov(g, width, height, cfg);
+            }
 
             // Status panel is opt-in (F11) for real games; in demo mode it is always shown as a legend.
             if (cfg.ShowStatus || demo)
             {
                 DrawStatus(g, cfg, statusLine, extraLine, s, demo);
+            }
+        }
+
+        private static void DrawFov(Graphics g, int width, int height, Config cfg)
+        {
+            float r = Math.Max(4f, (float)cfg.FovSize);
+            float cx = width * 0.5f;
+            float cy = height * 0.5f;
+            // Thin dark outline keeps the circle readable on bright scenes.
+            using (Pen shadow = new Pen(Color.FromArgb(110, 0, 0, 0), 3.2f))
+            {
+                g.DrawEllipse(shadow, cx - r, cy - r, r * 2f, r * 2f);
+            }
+            using (Pen pen = new Pen(C(cfg.FovColor, 225), 1.6f))
+            {
+                g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+            }
+            // Small centre dot / tick marks around the crosshair position.
+            using (SolidBrush dot = new SolidBrush(C(cfg.FovColor, 235)))
+            {
+                g.FillEllipse(dot, cx - 2f, cy - 2f, 4f, 4f);
+            }
+            using (Pen tick = new Pen(C(cfg.FovColor, 180), 1.4f))
+            {
+                g.DrawLine(tick, cx - 8f, cy, cx - 4f, cy);
+                g.DrawLine(tick, cx + 4f, cy, cx + 8f, cy);
+                g.DrawLine(tick, cx, cy - 8f, cx, cy - 4f);
+                g.DrawLine(tick, cx, cy + 4f, cx, cy + 8f);
             }
         }
 
@@ -297,6 +331,8 @@ namespace CFESP
             lines.Add("ESP: " + Toggle(cfg.Master) + "  box " + Toggle(cfg.Boxes) + "  name " + Toggle(cfg.Names) + "  hp " + Toggle(cfg.Health)
                 + "  dist " + Toggle(cfg.Distance) + "  line " + Toggle(cfg.Tracelines) + "  head " + Toggle(cfg.HeadMarker)
                 + "  bones " + Toggle(cfg.Skeleton) + "  team-filter " + Toggle(cfg.TeamFilter) + "  radar " + Toggle(cfg.Radar));
+            lines.Add("AIM: " + Toggle(cfg.AimEnabled) + " key " + KeyName(cfg.AimKey) + " smooth " + cfg.AimSmooth
+                + "  fov " + Toggle(cfg.DrawFov) + " " + cfg.FovSize + "px  recoil " + Toggle(cfg.RecoilControl) + " " + cfg.RecoilStrength + "%");
             if (!string.IsNullOrEmpty(extraLine)) lines.Add(extraLine);
 
             float y = 8f;
@@ -322,6 +358,30 @@ namespace CFESP
         }
 
         private static string Toggle(bool b) { return b ? "on" : "off"; }
+
+        public static string KeyName(int vk)
+        {
+            switch (vk)
+            {
+                case 0x01: return "Mouse 1";
+                case 0x02: return "Mouse 2";
+                case 0x04: return "Mouse 3";
+                case 0x05: return "Mouse 4";
+                case 0x06: return "Mouse 5";
+                case 0x10: return "Shift";
+                case 0x11: return "Ctrl";
+                case 0x12: return "Alt";
+                case 0x20: return "Space";
+                case 0x0D: return "Enter";
+                case 0x09: return "Tab";
+                case 0x14: return "CapsLock";
+            }
+            if (vk >= 0x41 && vk <= 0x5A) return ((char)vk).ToString();
+            if (vk >= 0x30 && vk <= 0x39) return ((char)vk).ToString();
+            if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
+            try { return new System.Windows.Forms.KeysConverter().ConvertToString((System.Windows.Forms.Keys)vk); }
+            catch { return "VK " + vk; }
+        }
 
         private static string TeamName(int team)
         {

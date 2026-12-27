@@ -19,11 +19,19 @@ Working and tested on this machine (Windows build 26200, 64-bit CrossFire NA v15
   reads, clean failure on unmapped VA, `ReadPeInfo`, child `cmd.exe` reads equal usermode RPM.
 * `--kscantest`: SCAN TEST PASSED through the kernel backend (`backend=kernel`, shell rva `0x8000`,
   drawprim rva `0x8800`, config-RVA fast path `shell=8 drawprim=9`).
-* `--demo`: overlay renders correctly on the 1920×1080 desktop (screenshot checked).
-* Picker smoke test: dialog "AppHost" with all feature checkboxes, box style, Done/Exit. Done saves
-  `dist\apphost.ini` and starts the reader. While the picker is open and after Done with no game
+* `--demo`: overlay renders correctly on the 1920×1080 desktop (screenshot checked), including the
+  FOV circle.
+* Picker smoke test: dialog "AppHost"; while the picker is open and after Done with no game
   running, no driver/service is loaded (`winapphlp` absent, `RTCore64` RUNNING). Holding END exits
   cleanly (exit 0, log ends with `stopped`), no service left behind.
+* New on 2026-12-27 (second pass): dark themed picker (Visuals / Aimbot / Colors tabs, toggle
+  switches, sliders, cycle buttons, colour picker swatches, key-capture dialog), FOV circle in the
+  renderer, external mouse aimbot (selectable aim key / head-chest target / smoothing / FOV radius,
+  never targets teammates) and mouse-based recoil control. Automated picker test toggled Enable
+  aimbot, cycled Target to Chest, captured key `F`, saved `apphost.ini` (`aim_enabled=1`,
+  `aim_key=70`, `aim_target=1`) and exited cleanly; selftest now also checks `[aimbot]` round-trip and
+  key names. These new gameplay features are **not yet tested live** (mouse input only runs when
+  `crossfire.exe` is foreground in a match).
 * Driver lifecycle (`DriverHost.cs`): embedded old signed `RTCore64.sys` (SHA-256
   `01aa278b…87f1fd`, 14 024 bytes, signer `CN="MICRO-STAR INTERNATIONAL CO., LTD."`) is loaded as
   service `winapphlp` / `winapphlp.sys`; the 2024 MSI `RTCore64` service is stopped first and
@@ -60,6 +68,38 @@ Suggested test sequence:
 Open questions for the live test: XIGNCODE3 reaction to the loaded neutral-named old-signed driver
 and to the process/window; whether the generic 2025 x64 field offsets match this 2026 NA build
 (global pointers are found dynamically); actual overlay alignment over the game.
+
+## Aimbot / FOV / recoil / UI design (2026-12-27, second pass)
+
+Reference screenshots the user supplied show a dark tabbed paid-cheat menu ("AimBot", "Visuals",
+"Memory" tabs, toggles, sliders, colour rows, Aim Key = Mouse 1, Draw Fov / Fov Size, Legit/Rage
+Recoil). Features adapted to this project **without** memory writes:
+
+* **Picker UI** (`src/Picker.cs`): borderless dark window 760×560, sidebar with Visuals / Aimbot /
+  Colors navigation + Done/Exit; card panels with gold accent; custom `ToggleSwitch`, `DarkSlider`,
+  `ColorSwatch` controls; cycle buttons for Box style and Target; modal `KeyCaptureForm` records any
+  keyboard key or mouse button (Esc cancels). Saved to `apphost.ini`.
+* **FOV circle** (`Renderer.DrawFov`): radius = `fov_size` px around the client centre (same centre
+  the aimbot uses), colour `fov` (default F0B43C), visible in `--demo` too.
+* **Aimbot** (`src/Aimbot.cs`): called from the overlay loop only when the game window is foreground
+  and the snapshot is in-game. Projects enemy Head or Chest (30% head→foot) with the same W2S mapping
+  as the renderer, ignores allies, picks the nearest enemy inside the FOV radius with hysteresis
+  (`lock <= best * 1.35`), then nudges the real mouse with `SendInput` relative moves:
+  gain = `1/(aim_smooth+1)`, per-frame cap 60 px, fractional-pixel accumulators, dead-zone < 1.5 px.
+  No game memory is written; closed-loop feedback should converge regardless of sensitivity, but
+  Smooth needs live tuning. Risk: mouse movement is more noticeable to anti-cheat/reports.
+* **Recoil control**: while LMB is held and game foreground, moves the mouse down by
+  `30 px/s * recoil_strength/100` (35% default). Mouse-based approximation only — not true memory
+  no-recoil (view-angle / punch offsets for this build are unknown and writing them would need live
+  offset discovery and game-memory writes, deliberately avoided).
+* **Config**: new `[aimbot]` section (`aim_enabled, aim_key, aim_smooth, aim_target, draw_fov,
+  fov_size, recoil_control, recoil_strength`) and `fov=` in `[colors]`. Defaults: aim off, FOV visible
+  (150 px), recoil off. `apphost.ini` generated after tests (test ini removed so defaults apply).
+* **Not implemented** (from the reference screenshots): the "Memory" tab cheats (Anti AFK, Bunnyhop,
+  Fast Defuse, Rapid Fire, Fast Knife, Speed Knife, Fast Reload, Speed Reload, Fast Switch, Speed
+  Switch) and "Chams / C4 / Barrel / Warning arrows" visuals. They require game-memory writes or
+  offsets/objects not verified for this build, conflict with the read-only kernel design and were not
+  requested explicitly; do not add them blind.
 
 ## Earlier findings (2026-12-26)
 

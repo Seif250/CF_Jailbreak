@@ -124,10 +124,18 @@ namespace CFESP
                 Check("config file generated on first load", File.Exists(ini), ini);
                 a.Boxes = false; a.BoxStyle = 2; a.Radar = true; a.MaxDistance = 42.5f;
                 a.EnemyColor = 0x123456; a.Off.EntitySlots = 0x20; a.Tracelines = true;
+                a.AimEnabled = true; a.AimKey = 0x46; a.AimSmooth = 7; a.AimTarget = 1;
+                a.DrawFov = true; a.FovSize = 222; a.FovColor = 0x112233;
+                a.RecoilControl = true; a.RecoilStrength = 55;
                 a.Save();
                 Config b = Config.Load(ini);
                 Check("config round-trip", !b.Boxes && b.BoxStyle == 2 && b.Radar && Math.Abs(b.MaxDistance - 42.5f) < 0.001f
                     && b.EnemyColor == 0x123456 && b.Off.EntitySlots == 0x20 && b.Tracelines, "boxes=" + b.Boxes + " style=" + b.BoxStyle);
+                Check("aimbot config round-trip", b.AimEnabled && b.AimKey == 0x46 && b.AimSmooth == 7 && b.AimTarget == 1
+                    && b.DrawFov && b.FovSize == 222 && b.FovColor == 0x112233 && b.RecoilControl && b.RecoilStrength == 55,
+                    "key=" + Renderer.KeyName(b.AimKey) + " smooth=" + b.AimSmooth + " fov=" + b.FovSize + " recoil=" + b.RecoilStrength);
+                Check("aim key names", Renderer.KeyName(0x01) == "Mouse 1" && Renderer.KeyName(0x02) == "Mouse 2"
+                    && Renderer.KeyName(0x46) == "F" && Config.ParseKey("lmb", 0) == 0x01 && Config.ParseKey("mouse5", 0) == 0x06, null);
 
                 // Default offsets must match the documented generic x64 layout.
                 Offsets o = Config.Load(Path.Combine(tmp, "defaults.ini")).Off;

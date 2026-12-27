@@ -11,9 +11,11 @@ process, so the reader uses a kernel read/write primitive instead:
 * the tool paints a click-through, never-focused, topmost layered overlay over the game's client area.
 
 Features: 2D boxes (full / corner / filled), health bars, names, distances, tracelines, head markers,
-skeleton (19 bones), team colours and team filter, max-distance filter, optional radar, hotkeys, a
-startup feature picker and an INI config that is generated on first run. There is no in-game menu:
-the picker is shown once before the overlay starts, and features can be toggled with F1–F11 in game.
+skeleton (19 bones), team colours and team filter, max-distance filter, optional radar, FOV circle,
+external mouse aimbot with selectable aim key / target / smoothing, mouse-based recoil control,
+hotkeys, a dark themed startup feature picker (Visuals / Aimbot / Colors) and an INI config that is
+generated on first run. There is no in-game menu: the picker is shown once before the overlay starts,
+and ESP toggles can still be changed with F1–F11 in game.
 
 > **Use at your own risk — disposable accounts only.**
 > CrossFire runs XIGNCODE3 and Z8Games bans accounts for ESP/overlay/memory-reading tools. The tool
@@ -61,7 +63,8 @@ CrossfireESP\
   driver\drv.sys            (local only, embedded at build time)
   src\
     Program.cs              entry point, args, single-instance mutex, elevation relaunch, picker flow
-    Picker.cs               WinForms startup feature picker ("AppHost" / Done / Exit)
+    Picker.cs               dark themed startup picker (Visuals / Aimbot / Colors, key capture)
+    Aimbot.cs               external mouse aimbot + FOV targeting + mouse-based recoil control
     DriverHost.cs           transient service/file lifecycle, legacy RTCore64 stop/restore
     KernelRw.cs             kernel R/W primitive: PTE bank, one-shot slots, process/module/region APIs
     Memory.cs               ProcessMemory (kernel backend), modules, PEB, regions, process lookup
@@ -85,7 +88,7 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 |---|---|
 | `run.cmd` | Elevates once via UAC, stages the driver file under its neutral name if needed, starts `AppHost.exe`. |
 | `dist\AppHost.exe` | Same, self-elevates via UAC if started non-elevated. If the staged driver file is absent, the app writes it itself; some AV products block loading a driver written by the same process (`StartService error 225`), in which case use `run.cmd` or copy `driver\drv.sys` to `%SystemRoot%\System32\drivers\winapphlp.sys` elevated once. |
-| Picker → **Done** | Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
+| Picker → **Done** | Dark themed picker with **Visuals**, **Aimbot** and **Colors** tabs (toggle switches, sliders, box-style/target selectors, colour swatches, key-capture dialog). Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
 | Picker → **Exit** | Quits without touching the driver. |
 | `AppHost.exe --no-picker` | Skip the picker and start with the saved `apphost.ini`. |
 | `AppHost.exe --demo` | Show the overlay with synthetic animated players. No game, no driver, no memory reads. Good for checking rendering/hotkeys and configuring colours. |
@@ -127,7 +130,43 @@ On clean exit the tool stops and deletes its service and restores the MSI `RTCor
 
 Hotkeys are polled with `GetAsyncKeyState`; no keyboard hooks are installed.
 
-## 3.1 Stealth / exposure (what the tool does and what it cannot hide)
+## 3.1 Aimbot, FOV circle and recoil control
+
+All three are configured in the **Aimbot** tab of the picker (and in `[aimbot]` / `[colors]` in
+`apphost.ini`). They are off or cosmetic by default: `aim_enabled=0`, `draw_fov=1` (150 px gold
+circle), `recoil_control=0`.
+
+* **FOV circle** – drawn around the centre of the game client (same centre the aimbot uses) with
+  radius `fov_size` in client pixels and colour `fov` (Colors tab). `draw_fov=0` hides it. It is also
+  shown in `--demo` for previewing.
+* **Aimbot** – when `aim_enabled=1` and the **aim key** is held, the tool picks the enemy closest to
+  the screen centre inside the FOV circle and moves the real mouse toward it with `SendInput` relative
+  moves (no game memory writes, no injection). Details:
+  * `aim_key`: any keyboard key or mouse button, chosen with the key-capture dialog in the picker
+    (`1` = left mouse, `2` = right mouse, `4` = middle, `5`/`6` = Mouse 4/5, or a virtual-key code;
+    names such as `lmb`, `rmb`, `mouse5` are also accepted in the ini).
+  * `aim_target`: `0` = head (head bone), `1` = chest (30 % down from head toward feet).
+  * `aim_smooth`: 1 (fastest) to 20 (slowest). Movement per frame is `delta / (smooth + 1)`, capped at
+    60 px per frame, with fractional-pixel accumulation. Because it is a closed feedback loop it keeps
+    correcting every frame while the key is held; tune it together with your in-game mouse sensitivity.
+  * Teammates are never targeted. The current target is kept with hysteresis until it leaves the FOV or
+    another enemy is clearly closer to the crosshair.
+  * It only runs when the game window is the foreground window; `SendInput` moves the desktop mouse,
+    so it is intended for windowed / borderless mode like the overlay. If your in-game sensitivity is
+    high, lower `aim_smooth` toward 1 or raise it if the crosshair overshoots.
+  * There is no visibility/occlusion check (it only has the same player list as the ESP), so it can
+    pull toward enemies behind cover.
+* **Recoil control** – when `recoil_control=1`, while the left mouse button (fire) is held and the
+  game is foreground, the tool nudges the mouse downward by `30 px/s * recoil_strength / 100` (35 %
+  default ≈ 10.5 px/s). This is a mouse-based compensation, not true memory no-recoil: it reduces
+  climb a little and can be tuned or turned off (`recoil_strength=0`). It does not write game memory.
+* **Colours** – the Colors tab has swatches (native colour picker) for Enemy, Ally, Name, Traceline,
+  Head marker and FOV circle, plus a "Reset colours" button.
+* **Footprint / detection** – an aimbot that moves your mouse is far more obvious in-game and to
+  anti-cheat / reports than a pure overlay. The same disposable-account rules apply; nothing here is
+  undetectable.
+
+## 3.2 Stealth / exposure (what the tool does and what it cannot hide)
 
 Nothing here makes the tool undetectable. Within that limit the tool is built to leave the smallest
 footprint it can while still reading the protected game:
@@ -206,12 +245,23 @@ radar=0
 radar_range=50
 radar_size=150
 
+[aimbot]
+aim_enabled=0        # hold aim_key to pull the mouse toward the target
+aim_key=2            # 1=LMB 2=RMB 4=MMB 5/6=Mouse4/5, or any virtual-key code
+aim_smooth=3         # 1 = fastest .. 20 = slowest
+aim_target=0         # 0=head 1=chest
+draw_fov=1           # draw the FOV circle around the screen centre
+fov_size=150         # circle radius in client pixels
+recoil_control=0     # mouse-based recoil compensation while firing
+recoil_strength=35   # 0..100 %
+
 [colors]             # RRGGBB
 enemy=FF4040
 ally=50DC78
 name=FFFFFF
 line=FFFFFF
 head=FFFFFF
+fov=F0B43C
 
 [offsets]            # see section 6
 ...
@@ -374,12 +424,20 @@ Verified on this machine (2026-12-27):
   service first and restarts it on exit; after tests the `winapphlp` service is gone, the staged file
   was not deleted by design, and no new bugcheck dump appeared. The last minidump is BSOD #5
   (`122726-13234-01.dmp`, 20:30:19), which was fixed by the bank rewrite.
-* Picker smoke test: shows "AppHost" with all feature checkboxes + box style + Done/Exit; while the
-  picker is open and after Done with no game running, `winapphlp` is **not** loaded and `RTCore64`
-  stays running; Done saves `dist\apphost.ini`; holding END exits cleanly (code 0) with the log ending
-  in `stopped` and no service left behind.
-* `--demo`: overlay renders names, corner boxes, health bars, distances, head markers, tracelines and
-  the status panel correctly on the real 1920×1080 desktop (visually checked by screenshot).
+* Picker smoke test: dark themed "AppHost" picker with Visuals / Aimbot / Colors tabs, toggle
+  switches, sliders, colour swatches, key-capture dialog and Done/Exit. Automated click test: toggled
+  Enable aimbot, cycled Target to Chest, captured key `F` (aim_key=70), Done saved `dist\apphost.ini`
+  with all new fields; while the picker is open and after Done with no game running, `winapphlp` is
+  **not** loaded and `RTCore64` stays running; holding END exits cleanly (code 0) with the log ending
+  in `stopped` and no service left behind. UI screenshots of all three tabs were checked.
+* `--demo`: overlay renders names, corner boxes, health bars, distances, head markers, tracelines, the
+  gold 150 px FOV circle at screen centre and the status panel correctly on the real 1920×1080 desktop
+  (visually checked by screenshot).
+* Self-test now also covers `[aimbot]` config round-trip and key-name parsing/formatting.
+* **Not yet tested live:** the aimbot's actual mouse movement (`SendInput`) inside the game, the
+  sensitivity/smoothing feel, and recoil control. These only run when `crossfire.exe` is in the
+  foreground and in-game, so they need the first live test below. The FOV circle and attachment are
+  the same code paths already tested offline.
 
 **Live game status (2026-12-27): NOT YET TESTED with the kernel backend.** What is known from the
 previous day's usermode attempt (2026-12-26, game in lobby, elevated High-IL process):
@@ -409,6 +467,10 @@ Still unverified and to be checked in the first live test with a disposable acco
   reaches in-game with entities, the structure offsets have drifted and `[offsets]` must be updated
   from a fresh read of this build.
 * Actual ESP alignment/rendering over the live game window, and hotkey behaviour in-game.
+* Aimbot target selection and mouse movement with the real player list (start with `aim_enabled=0`
+  until the ESP and FOV circle are verified, then enable it with a safe aim key and tune Smooth), and
+  whether `SendInput` relative moves are accepted at the current in-game mouse sensitivity.
+* Recoil control feel/strength against real weapon recoil.
 
 ## 8. Troubleshooting
 
@@ -423,6 +485,8 @@ Still unverified and to be checked in the first live test with a disposable acco
 | Globals resolved, but "in menu" forever in a match | `in_game` / `local_id` offsets drifted, or local player slot lookup failed (check `players` count in the log/status). |
 | Boxes offset or missing while some appear | `entity_slots`, `player_*`, `obj_*`, or bone pointer offsets drifted; try `use_dead_flag=0`. |
 | Overlay invisible | Use windowed/borderless mode; make sure the game window is the foreground window; check `Game window: hwnd=…` in the log. |
+| Aimbot does not move the mouse | Check `aim_enabled=1`, the aim key is actually held, the game window is foreground and in a match, and the target is inside the FOV circle. If the game ignores `SendInput` or sensitivity is extreme, raise/lower `aim_smooth` or test in borderless mode. |
+| FOV circle missing | Enable `draw_fov=1` in the Aimbot tab; it is drawn only while in a match (or in `--demo`). |
 | `UpdateLayeredWindow failed` in log | Overlay surface creation issue; restart the tool. |
 | Machine bugchecked while using an old build | The current `KernelRw` bank design fixes BSODs #4/#5 (`0x50` slot-PTE and `0xA` VirtualProtect-on-forged-PTE). Do not resurrect the old code; never call `VirtualProtect` on forged PTEs. |
 
