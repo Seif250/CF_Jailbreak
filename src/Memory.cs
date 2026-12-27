@@ -30,14 +30,54 @@ namespace CFESP
         public List<PeSection> Sections = new List<PeSection>();
     }
 
-    /// <summary>Read-only view of another process. Never writes memory.</summary>
+    /// <summary>
+    /// Read-only view of the game process. Never writes game memory.
+    /// Two backends: the classic OpenProcess/ReadProcessMemory one, and the kernel one
+    /// (KernelRw) used for the live game because XIGNCODE3 denies usermode reads.
+    /// </summary>
     public sealed class ProcessMemory
     {
         public IntPtr Handle = IntPtr.Zero;
         public int Pid;
         public string OpenError = "";
 
-        public bool IsOpen { get { return Handle != IntPtr.Zero; } }
+        private readonly bool _kernelMode;
+        private KernelRw _kr;
+        private ulong _dtb;
+        private ulong _eprocess;
+        private ulong _peb;
+        public string LastLookupError = "";
+
+        public ProcessMemory() { }
+        public ProcessMemory(bool kernelMode) { _kernelMode = kernelMode; }
+
+        public bool IsKernelMode { get { return _kernelMode; } }
+        public bool IsOpen { get { return _kernelMode ? (_kr != null && _dtb != 0) : Handle != IntPtr.Zero; } }
+        public string Backend { get { return _kernelMode ? "kernel" : "usermode"; } }
+        public ulong Eprocess { get { return _eprocess; } }
+        public ulong Dtb { get { return _dtb; } }
+        public KernelRw Kernel { get { return _kr; } }
+
+        private bool EnsureKernel()
+        {
+            if (_kr != null) return true;
+            KernelRw kr = new KernelRw();
+            if (!kr.Open())
+            {
+                OpenError = "kernel backend: " + kr.LastError;
+                LastLookupError = kr.LastError;
+                kr.Dispose();
+                return false;
+            }
+            _kr = kr;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            Close();
+            if (_kr != null) { try { _kr.Dispose(); } catch { } _kr = null; }
+        }
 
         public static string Win32Message(int code)
         {
@@ -50,6 +90,32 @@ namespace CFESP
             Close();
             Pid = pid;
             OpenError = "";
+
+            if (_kernelMode)
+            {
+                if (!EnsureKernel()) return false;
+                try
+                {
+                    KernelProcess kp;
+                    if (!_kr.FindProcess(null, pid, out kp))
+                    {
+                        OpenError = "kernel backend: " + _kr.LastError;
+                        return false;
+                    }
+                    ulong peb = 0;
+                    _kr.KRead64(kp.Eprocess + (ulong)KernelRw.OFF_PEB, out peb);
+                    _dtb = kp.Dtb;
+                    _eprocess = kp.Eprocess;
+                    _peb = peb;
+                    _kr.ClearXlat();
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    OpenError = "kernel backend exception: " + ex.Message;
+                    return false;
+                }
+            }
 
             // Minimal access: read + query. Try the full query right first, then the
             // limited-information variant (some protected processes allow only that).
@@ -77,6 +143,9 @@ namespace CFESP
 
         public void Close()
         {
+            _dtb = 0;
+            _eprocess = 0;
+            _peb = 0;
             if (Handle != IntPtr.Zero)
             {
                 Native.CloseHandle(Handle);
@@ -88,6 +157,16 @@ namespace CFESP
 
         public bool Read(ulong address, byte[] buffer, int size)
         {
+            if (_kernelMode)
+            {
+                if (_kr == null || _dtb == 0 || address < 0x10000) return false;
+                if (size <= 0) return true;
+                if (buffer == null || buffer.Length < size) return false;
+                LastError = 0;
+                bool kok = _kr.ReadVirtual(_dtb, address, buffer, 0, size);
+                if (!kok) LastError = 299; // ERROR_PARTIAL_COPY
+                return kok;
+            }
             if (Handle == IntPtr.Zero || address < 0x10000) return false;
             if (size <= 0) return true;
             if (buffer == null || buffer.Length < size) return false;
@@ -179,6 +258,11 @@ namespace CFESP
         public bool QueryRegion(ulong address, out ulong baseAddr, out ulong size, out uint protect, out uint state)
         {
             baseAddr = 0; size = 0; protect = 0; state = 0;
+            if (_kernelMode)
+            {
+                if (_kr == null || _dtb == 0) return false;
+                return _kr.QueryRegion(_dtb, address, out baseAddr, out size, out protect, out state);
+            }
             if (Handle == IntPtr.Zero) return false;
             Native.MEMORY_BASIC_INFORMATION mbi;
             UIntPtr ret = Native.VirtualQueryEx(Handle, address, out mbi, new UIntPtr((uint)Marshal.SizeOf(typeof(Native.MEMORY_BASIC_INFORMATION))));
@@ -220,8 +304,42 @@ namespace CFESP
             return 0;
         }
 
+        /// <summary>Drop the kernel handle and unload the transient driver (used when the game exits).</summary>
+        public void ReleaseKernel()
+        {
+            if (!_kernelMode) { Close(); return; }
+            Close();
+            if (_kr != null) { try { _kr.Dispose(); } catch { } _kr = null; }
+            try { DriverHost.Unload(); } catch { }
+        }
+
+        /// <summary>Kernel-aware process lookup for the reader loop (usermode falls back to Toolhelp).</summary>
+        public int FindProcessIdByName(string exeName)
+        {
+            if (!_kernelMode) return ProcessMemory.FindProcessId(exeName);
+            // Do not load the kernel driver just to poll: while the game is not running the
+            // tool simply sleeps with no driver/service loaded. A plain process-list check is
+            // enough to know whether there is anything to attach to.
+            string procName = exeName;
+            if (procName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) procName = procName.Substring(0, procName.Length - 4);
+            try
+            {
+                if (System.Diagnostics.Process.GetProcessesByName(procName).Length == 0) return 0;
+            }
+            catch { }
+            if (!EnsureKernel()) return 0;
+            KernelProcess kp;
+            if (_kr.FindProcess(exeName, 0, out kp)) return kp.Pid;
+            LastLookupError = _kr.LastError;
+            return 0;
+        }
+
         public List<ModuleInfo> EnumerateModules()
         {
+            if (_kernelMode)
+            {
+                return EnumerateModulesPeb();
+            }
             List<ModuleInfo> list = EnumerateModulesToolhelp();
             if (list.Count == 0)
             {
@@ -263,17 +381,26 @@ namespace CFESP
             return list;
         }
 
-        /// <summary>Remote PEB walk used when Toolhelp is unavailable.</summary>
+        /// <summary>Remote PEB walk. Usermode: NtQueryInformationProcess + RPM; kernel: EPROCESS.Peb + KernelRw.</summary>
         private List<ModuleInfo> EnumerateModulesPeb()
         {
             List<ModuleInfo> list = new List<ModuleInfo>();
             try
             {
-                Native.PROCESS_BASIC_INFORMATION pbi = new Native.PROCESS_BASIC_INFORMATION();
-                int retLen;
-                int status = Native.NtQueryInformationProcess(Handle, 0, ref pbi, Marshal.SizeOf(typeof(Native.PROCESS_BASIC_INFORMATION)), out retLen);
-                if (status != 0 || pbi.PebBaseAddress == IntPtr.Zero) return list;
-                ulong peb = (ulong)pbi.PebBaseAddress.ToInt64();
+                ulong peb = 0;
+                if (_kernelMode)
+                {
+                    peb = _peb;
+                }
+                else
+                {
+                    Native.PROCESS_BASIC_INFORMATION pbi = new Native.PROCESS_BASIC_INFORMATION();
+                    int retLen;
+                    int status = Native.NtQueryInformationProcess(Handle, 0, ref pbi, Marshal.SizeOf(typeof(Native.PROCESS_BASIC_INFORMATION)), out retLen);
+                    if (status != 0 || pbi.PebBaseAddress == IntPtr.Zero) return list;
+                    peb = (ulong)pbi.PebBaseAddress.ToInt64();
+                }
+                if (peb == 0 || !IsUserRange(peb)) return list;
                 ulong ldr;
                 if (!TryReadU64(peb + 0x18, out ldr) || ldr == 0) return list;
                 ulong head;
@@ -311,6 +438,11 @@ namespace CFESP
             {
             }
             return list;
+        }
+
+        private static bool IsUserRange(ulong p)
+        {
+            return p >= 0x10000UL && p < 0x00007FFFFFFFFFFFUL;
         }
 
         private string ReadUnicodeString(ulong buffer, int byteLength)

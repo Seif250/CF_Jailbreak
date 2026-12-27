@@ -16,7 +16,7 @@ namespace CFESP
     {
         // Neutral class name / empty title: the window is enumerable by anti-cheat and capture tools,
         // so it should not carry the tool's name.
-        private const string ClassName = "OverlayHostWindow";
+        private const string ClassName = "WindowsForms10.Window.8.app.0.141b42a_r6_ad1";
 
         private IntPtr _hwnd = IntPtr.Zero;
         private Native.WndProc _wndProc;

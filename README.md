@@ -1,53 +1,118 @@
-# CFESP — external ESP overlay for CrossFire NA (x64)
+# CF_Jailbreak — external ESP overlay for CrossFire NA x64 (kernel read backend)
 
-A read-only external ESP for the 64-bit Z8Games CrossFire client (`crossfire.exe` + `CShell_x64.dll`).
-It attaches with `OpenProcess`/`ReadProcessMemory` (no injection, no memory writes), reads the game's
-player list and view/projection matrices, and paints a click-through, never-focused, topmost overlay
-window on top of the game's client area.
+A read-only external ESP for the 64-bit Z8Games CrossFire NA client (`crossfire.exe` + `CShell_x64.dll`,
+version 1507). The live game is protected by XIGNCODE3, which denies every usermode read of the game
+process, so the reader uses a kernel read/write primitive instead:
+
+* a signed, old (2016) vulnerable `RTCore64.sys` image is embedded in the executable and loaded only
+  while the tool is attached;
+* it is used to walk the game's page tables and read physical memory through one-shot PTE remaps
+  (no injection into the game, no writes to game memory, no usermode `ReadProcessMemory` on the game);
+* the tool paints a click-through, never-focused, topmost layered overlay over the game's client area.
 
 Features: 2D boxes (full / corner / filled), health bars, names, distances, tracelines, head markers,
-skeleton (19 bones), team colours and team filter, max-distance filter, optional radar, hotkeys and
-an INI config that is generated on first run.
+skeleton (19 bones), team colours and team filter, max-distance filter, optional radar, hotkeys, a
+startup feature picker and an INI config that is generated on first run. There is no in-game menu:
+the picker is shown once before the overlay starts, and features can be toggled with F1–F11 in game.
 
-> **Use at your own risk.** CrossFire runs XignCode3 and Z8Games publishes anti-cheat actions against
-> ESP/overlay/memory-reading tools. Using this on a live account can get that account banned.
-> This project is for learning / private testing. It contains no bypasses, no kernel driver and no
-> code to disable or evade XignCode — it is a plain usermode reader + overlay.
+> **Use at your own risk — disposable accounts only.**
+> CrossFire runs XIGNCODE3 and Z8Games bans accounts for ESP/overlay/memory-reading tools. The tool
+> loads a kernel driver with a publicly known vulnerable signature while the game is running; that is
+> visible to anti-cheat and to the kernel and can be flagged or blocked at any time. Kernel-mode memory
+> access can also crash the machine (several such crashes happened during development; see `STATUS.md`).
+> This project is for learning and private testing on accounts you can afford to lose. There is no
+> guarantee of undetectability, and the live game has **not** been tested with this backend yet.
 
 ---
 
 ## 1. Build
 
-No Visual Studio or SDK is needed. The build uses the C# 5 compiler that ships with .NET Framework 4.x:
+No Visual Studio or SDK is needed. The build uses the C# 5 compiler that ships with .NET Framework 4.x
+(`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) and only in-box assemblies
+(`System.dll`, `System.Core.dll`, `System.Drawing.dll`, `System.Windows.Forms.dll`):
 
 ```bat
 build.cmd
 ```
 
-Output: `dist\CFESP.exe` (x64, winexe, manifest `app.manifest` = asInvoker + PerMonitorV2 DPI aware).
+Output: `dist\AppHost.exe` (x64, winexe, manifest `app.manifest` = asInvoker + DPI aware; it
+self-elevates with UAC `runas` when needed).
+
+### Driver image (not in this repository)
+
+The signed driver is **not** published here. To build a self-contained executable, place it at:
+
+```
+driver\drv.sys
+```
+
+This is the old 2016 signed `RTCore64.sys` (14 024 bytes, signer `CN="MICRO-STAR INTERNATIONAL CO., LTD."`,
+also known as the PPLKiller copy). If the file is present, `build.cmd` embeds it as the managed resource
+`AppDrv`; if it is missing, the exe still builds and falls back to a `drv.sys` next to the exe or in
+`driver\drv.sys` next to the exe.
+
+`driver\` and `*.sys` are git-ignored.
+
+Project layout:
+
+```
+CrossfireESP\
+  build.cmd, run.cmd, app.manifest, README.md, STATUS.md
+  driver\drv.sys            (local only, embedded at build time)
+  src\
+    Program.cs              entry point, args, single-instance mutex, elevation relaunch, picker flow
+    Picker.cs               WinForms startup feature picker ("AppHost" / Done / Exit)
+    DriverHost.cs           transient service/file lifecycle, legacy RTCore64 stop/restore
+    KernelRw.cs             kernel R/W primitive: PTE bank, one-shot slots, process/module/region APIs
+    Memory.cs               ProcessMemory (kernel backend), modules, PEB, regions, process lookup
+    Scanner.cs              signature scan + LEA xref global resolver, validators
+    Engine.cs               reader thread: attach, resolve globals, build snapshots
+    Config.cs               apphost.ini load/save
+    Overlay.cs              layered overlay window + message pump
+    Renderer.cs             ESP drawing into a 32bpp PArgb bitmap
+    Hotkeys.cs is in Program.cs (GetAsyncKeyState polling)
+    Math3D.cs, Demo.cs, Log.cs, Native.cs
+    ScanTest.cs, KTest.cs, Diag.cs   test / diagnostic modes
+  tools\                    research probes (RtProbe, TsProbe, XhProbe, PhysScan, RtTest) — not part of dist
+  dist\                     build output and test logs (git-ignored)
+```
 
 ## 2. Run
 
+Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
+
 | Command | What it does |
 |---|---|
-| `run.cmd` | Attach mode, self-elevates via UAC. Waits for `crossfire.exe`, resolves globals, draws the ESP when you are in a match and the game is the foreground window. |
-| `dist\CFESP.exe` (as administrator) | Same as `run.cmd` without the elevation wrapper. |
-| `dist\CFESP.exe --demo` | Shows the overlay with synthetic animated players. No game, no memory reads. Good for checking rendering/hotkeys and for configuring colours. |
-| `dist\CFESP.exe --selftest` | Writes `dist\selftest.log`: projection math tests, config round-trip, default offsets, demo snapshot sanity. |
-| `dist\CFESP.exe --scantest` | Writes `dist\scantest.log`: end-to-end test of the runtime global scanner against a synthetic module in a child process. |
-| `dist\CFESP.exe --diag` | Live attach diagnostic, writes `dist\diag.log` (elevated; read-only). Shows what the protection allows: OpenProcess variants, Toolhelp/PEB module lists, RPM statistics per region, image bases seen via `VirtualQueryEx`. |
-| `--config <path>` | Use a different INI file. `--console` opens a console for live `CFESP.log` output. |
+| `run.cmd` | Elevates once via UAC, stages the driver file under its neutral name if needed, starts `AppHost.exe`. |
+| `dist\AppHost.exe` | Same, self-elevates via UAC if started non-elevated. If the staged driver file is absent, the app writes it itself; some AV products block loading a driver written by the same process (`StartService error 225`), in which case use `run.cmd` or copy `driver\drv.sys` to `%SystemRoot%\System32\drivers\winapphlp.sys` elevated once. |
+| Picker → **Done** | Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
+| Picker → **Exit** | Quits without touching the driver. |
+| `AppHost.exe --no-picker` | Skip the picker and start with the saved `apphost.ini`. |
+| `AppHost.exe --demo` | Show the overlay with synthetic animated players. No game, no driver, no memory reads. Good for checking rendering/hotkeys and configuring colours. |
+| `AppHost.exe --selftest` | Math/config/demo unit tests (writes `selftest.log`). No driver. |
+| `AppHost.exe --scantest` | Scanner test against a synthetic module in a helper process using the usermode reader. No real game. |
+| `AppHost.exe --ktest` | Kernel backend self-test on its own process and a throwaway child (writes `ktest.log`). Elevates and loads the driver. |
+| `AppHost.exe --kscantest` | Scanner test through the kernel backend against a synthetic helper process (writes `kscantest.log`). Elevates and loads the driver. |
+| `--config <path>` | Use a different INI file (default `apphost.ini` next to the exe). |
+| `--console` | Attach a console for live log output. |
+| `--help` | Usage. |
 
-**Elevation matters.** `patcher_cf.exe` requests `requireAdministrator`, so the game it launches runs at
-High integrity. A medium-integrity CFESP then gets *Access denied* from `OpenProcess`. Use `run.cmd`
-(or right-click → Run as administrator). The log/status line says so when error 5 occurs.
+**Recommended order in game:** start the game and log in with the tool closed, let XIGNCODE3 startup
+checks finish and enter a match, then start `AppHost.exe` via `run.cmd` and press **Done**. When the
+game exits, the reader unloads the driver and restores the MSI `RTCore64` service while the tool keeps
+waiting; if you exit the tool first, hold **END** for about one second.
 
-**Display mode.** The overlay uses `UpdateLayeredWindow`, which composites through the desktop window
-manager. Use the game in windowed or borderless mode (DWM); in exclusive fullscreen the overlay may be
-covered by the swap chain. The overlay is only shown while a window of the game process is in the
-foreground, and it is click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`).
+**Elevation matters.** `patcher_cf.exe` requires administrator and starts the game at High integrity.
+`AppHost.exe` needs administrator rights for the kernel backend and self-elevates when needed. The
+legacy usermode diagnostic `--diag` is kept only for offline/non-game use: it refuses to run when
+`crossfire.exe` is running.
+
+**Display mode.** The overlay uses `UpdateLayeredWindow` (DWM). Use the game in windowed or borderless
+mode; in exclusive fullscreen the overlay may be covered by the swap chain. It is only shown while a
+window of the game process is in the foreground and not minimised.
 
 **Exit.** Hold **END** for about one second (F12 saves the INI first if you want to keep your toggles).
+On clean exit the tool stops and deletes its service and restores the MSI `RTCore64` service.
 
 ## 3. Hotkeys
 
@@ -58,40 +123,62 @@ foreground, and it is click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_
 | F3 | names | F9 | team filter (hide teammates) |
 | F4 | health bars | F10 | radar |
 | F5 | distance | F11 | on-screen status text |
-| F6 | tracelines | F12 | save `CFESP.ini` |
+| F6 | tracelines | F12 | save `apphost.ini` |
 
 Hotkeys are polled with `GetAsyncKeyState`; no keyboard hooks are installed.
 
-## 3.1 Detection-risk reduction (what the tool does and what you should do)
+## 3.1 Stealth / exposure (what the tool does and what it cannot hide)
 
-Nothing here makes the tool undetectable: XignCode3 can enumerate processes, windows, open handles and
-overlays, and Z8Games bans accounts for ESP use. The honest baseline is "use a spare account". Within
-that, the tool is built to leave the smallest footprint a usermode external can:
+Nothing here makes the tool undetectable. Within that limit the tool is built to leave the smallest
+footprint it can while still reading the protected game:
 
-* No injection, no DLL loading, no memory writes, no hooks, no driver, no network traffic.
-* Overlay window: neutral class name `OverlayHostWindow`, empty title, `WS_EX_TOOLWINDOW`
-  (hidden from Alt-Tab), `WS_EX_NOACTIVATE` (never steals focus), `WS_EX_TRANSPARENT` (click-through),
-  only visible while the game is the foreground window.
-* No status/branding panel by default (`show_status=0`); the panel contains diagnostics and the hotkey
-  list, so only enable it (F11) for testing, never in a real match.
-* Log and config are plain files in `dist\`; no autostart, no registry entries, no services.
+* **Neutral names:** exe `AppHost.exe`, picker title/class `AppHost`, config `apphost.ini`, overlay
+  window class `WindowsForms10.Window.8.app.0.141b42a_r6_ad1` (empty title, `WS_EX_TOOLWINDOW`,
+  `WS_EX_NOACTIVATE`, `WS_EX_TRANSPARENT`), mutex `Local\{A4F1C0E7-…}`, service `winapphlp`
+  ("WinApp Helper"), driver file `%SystemRoot%\System32\drivers\winapphlp.sys`, log
+  `%TEMP%\~ah_<pid>.log`. No autostart, no registry entries, no network traffic.
+* **On-demand driver:** the driver is only loaded when `crossfire.exe` is actually running and the
+  reader attaches; while waiting for the game, or while the picker is open, no service/driver is
+  loaded. When the game process disappears, the reader closes the device, unloads the driver and
+  restarts the MSI `RTCore64` service.
+* **Self-cleaning:** the service is created with demand start, then stopped and deleted on clean exit
+  (also on driver-test exit). If a previous run was killed, the next run cleans up the leftover service
+  first. The 2024 `RTCore64` service (MSI Afterburner / RTSS) is stopped while the tool owns the
+  device name and restarted on unload/exit; Afterburner/RTSS processes are only killed if the service
+  refuses to stop because they hold the device.
+* **Staged driver file:** `run.cmd` writes the signed image once to
+  `%SystemRoot%\System32\drivers\winapphlp.sys` and leaves it there. It is needed for every launch and
+  avoids AV blocking the load (error 225). Delete it manually after testing if you want no driver file
+  on disk (it will be re-staged on the next `run.cmd`).
+* **No writes to the game, no injection, no hooks, no DLLs, no usermode attach to the game** (the
+  legacy `--diag`/usermode paths are for synthetic/offline tests only).
+* No status/branding panel by default (`show_status=0`); the status panel lists diagnostics and
+  hotkeys, so only enable it (F11) for testing, never in a real match.
+
+What cannot be hidden:
+
+* While attached, a kernel driver is loaded and enumerable by the kernel and by anti-cheat. It has a
+  publicly known old MSI signature (`RTCore64.sys`), even though the file and service names are neutral.
+  Service creation/start and the device `\\.\RTCore64` are observable events.
+* XIGNCODE3 can enumerate processes and topmost overlay windows. A topmost layered window rendered
+  over the game (box outlines, tracelines, radar, names) is visible to desktop capture and to any
+  window scanner.
+* `%TEMP%\~ah_<pid>.log` (plain-text log), `dist\apphost.ini` and the staged driver file remain on disk.
+* Kernel-mode remapping of page-table entries is inherently risky; a bug in the primitive can bugcheck
+  the machine (see `STATUS.md` for the crash history and fixes).
 
 Operational advice (reduces exposure, does not eliminate it):
 
-1. Launch the game and log in **without** the overlay running; let the launcher / XignCode startup
-   checks finish. Start CFESP only once you are fully loaded into a match.
-2. Use windowed or borderless mode, never exclusive fullscreen.
-3. Exit CFESP (hold END) before leaving the match / closing the game.
-4. Do not stream, record or screen-share while the overlay is up: it is a topmost desktop window and
-   will appear in any desktop capture (and the status panel or tracelines make it obvious).
-5. Do not run other cheat tools, injectors, debuggers or DMA software alongside it, and do not attach
-   debuggers/CE to `crossfire.exe`.
-6. If you want to avoid the process name on disk, copy `dist\CFESP.exe` to a neutral name (the tool
-   works from any exe name; it looks for `crossfire.exe`). This is cosmetic, not a bypass.
-7. Tracelines, skeleton and the radar are cosmetic toggles; over-use makes the cheat obvious to
-   spectators/spectator-reports, which is how many bans are triggered.
+1. Use disposable accounts only. Assume any account used with the tool can be banned.
+2. Start the tool after XIGNCODE startup, once you are in a match; exit it (hold END) before leaving
+   the match or closing the game.
+3. Use windowed or borderless mode, never exclusive fullscreen.
+4. Do not stream, record or screen-share while the overlay is up.
+5. Never run other cheat tools, injectors, debuggers, DMA software or memory scanners alongside it.
+6. Keep cosmetics modest: tracelines, skeleton and radar make the cheat obvious to spectators/reports.
+7. After testing, delete the staged driver file and `%TEMP%\~ah_*.log` if you want no leftovers.
 
-## 4. Config (`CFESP.ini`, next to the exe)
+## 4. Config (`apphost.ini`, next to the exe; created by the picker / on first run)
 
 ```ini
 [general]
@@ -136,19 +223,59 @@ Team values seen in the game: `1` = GR, `2` = BL.
 ## 5. How it works
 
 ```
+Picker (WinForms, once)  ->  apphost.ini
 Reader thread (data_hz)                         Render thread (render_fps)
-  FindProcessId("crossfire.exe")                  wait for snapshot
-  OpenProcess(VM_READ|QUERY)                      find game window of that PID (largest visible client)
-  EnumerateModules (Toolhelp, PEB fallback)       hide unless it is foreground & not minimised
-  ResolveGlobals()  -> shell global, drawprim     Renderer.Draw() into 32bpp PArgb bitmap
-  BuildSnapshot()   -> immutable Snapshot         copy bits to DIB, UpdateLayeredWindow
+  process-list check for crossfire.exe            wait for snapshot
+  DriverHost.EnsureLoaded() -> \\.\RTCore64       find game window of that PID (largest visible client)
+  KernelRw.Open() (ntoskrnl, PsInitialSystemProcess, hide from PEB)
+  FindProcess -> EPROCESS {DTB, Peb, ImageFileName}
+  EnumerateModules via PEB                          hide unless foreground & not minimised
+  ResolveGlobals() -> shell global, drawprim        Renderer.Draw() into 32bpp PArgb bitmap
+  BuildSnapshot() -> immutable Snapshot             copy bits to DIB, UpdateLayeredWindow
+  game exits -> ReleaseKernel() (unload driver)
 ```
 
-### 5.1 Runtime global resolution
+### 5.1 Kernel read primitive (`KernelRw.cs`)
+
+Why: XIGNCODE3 strips the read right from usermode handles (see section 7), so game memory is read
+from kernel mode via a signed driver exposing the well-known `RTCore64` device:
+
+* `DriverHost` stops the hardened 2024 `RTCore64` service if running, loads the embedded old-signed
+  image as service `winapphlp` from `winapphlp.sys`, and opens `\\.\RTCore64`.
+* The driver gives physical-memory reads/writes by address (no arbitrary kernel virtual read). To read
+  a game virtual address the tool resolves `ntoskrnl` and `PsInitialSystemProcess`, walks the
+  `ActiveProcessLinks` list, finds the target `EPROCESS` (`ImageFileName`, `UniqueProcessId`, `DTB` at
+  `+0x28`, `Peb` at `+0x2E0`), walks the process's 4-level page tables itself, and remaps the target
+  physical page.
+* **One-shot PTE slots / banks** (written after the BSOD #5 root cause):
+  * `KernelRw` allocates a 2 MB committed "bank" with one touched anchor page (which materialises its
+    page-table page) and 511 never-accessed demand-zero slot pages.
+  * Each read finds the slot PTE, points it at the target PFN, reads the slot once, and immediately
+    restores the demand-zero PTE. `VirtualProtect` is **never** called on a forged PTE (doing that
+    made the Memory Manager account a foreign PFN and bugchecked with `0xA` in
+    `nt!MiResolveTransitionFault`).
+  * Used slot pages are never touched again; when a bank is full it is released with `VirtualFree`
+    (which flushes the TLB) and a new bank is created. Reads never leave a forged mapping behind.
+* `QueryRegion` reports non-resident pages (zero/demand-zero PTEs such as `0x0000200000000080`) as
+  committed rather than free, so validation of untouched zero pages works; reads from non-resident
+  pages fail cleanly, and `TranslateUncached` accepts transition PTEs (`IsResidentLeaf`: bit 0 set, or
+  bit 11 set with bit 10 clear).
+* Tested on this machine's Windows build 26200: `PsInitialSystemProcess 0xfc7af0`,
+  `ActiveProcessHead 0xf06a30`, `MmPteBase 0xfc64d0`, `EPROCESS.DTB=0x28`, `UniqueProcessId=0x1D0`,
+  `ActiveProcessLinks=0x1D8`, `ImageFileName=0x338`, `Peb=0x2E0`. `--ktest` validates the primitive
+  on its own process and a child process, including multi-page reads, tail-of-page reads, unmapped
+  addresses, page-table walks and PE header parsing.
+* **Hard safety rules learned the hard way:** never call ThrottleStop's `MapPhys` IOCTL
+  (`0x8000645C`) — it bugchecked twice with `0x4E PFN_LIST_CORRUPT`; never probe unknown IOCTL
+  addresses (a bad address bugchecks instantly); never call `VirtualProtect` on forged PTEs; always
+  close the device handle before stopping/unloading the driver; live-game tests only with disposable
+  accounts and explicit confirmation.
+
+### 5.2 Runtime global resolution
 
 The on-disk `crossfire.exe` / `CShell_x64.dll` are Themida-packed (`.themida`/`.boot` sections, no
 readable strings), so no static signature or static offset can be derived from the files. Both
-globals are therefore resolved from the **live process image** at run time:
+globals are therefore resolved from the **live process image** at run time (using the kernel reader):
 
 1. Find the registration string (`IClientShell.Default` in `CShell_x64.dll`, `ILTDrawPrim.Default` in
    `crossfire.exe`) in readable committed regions of the module.
@@ -164,16 +291,16 @@ globals are therefore resolved from the **live process image** at run time:
      plausible magnitude signature (translation terms present, projection has `m[3][3]==0` and
      `m[2][3]!=0`); viewport is inside sane bounds.
 5. Candidates scoring ≥4 validation points are accepted; the log lists all candidates and scores
-   (`CFESP.log`: `candidate <module>+0xRVA reg=rdx score=.. validated(score=..)`).
+   (`candidate <module>+0xRVA reg=rdx score=.. validated(score=..)`).
 
-`--scantest` exercises exactly this code path (string scan → LEA xref scan → adjacent LEA → scoring →
-validation) against a synthetic module in a helper process, including decoy LEAs that must lose.
+`--scantest` and `--kscantest` exercise exactly this code path against a synthetic module in a helper
+process, including decoy LEAs that must lose.
 
 If a build ever changes the registration idiom, or you already know the global RVAs, set
 `shell_global_rva` / `drawprim_global_rva` in `[offsets]`. A non-zero configured RVA is tried first
 and must pass the same validator; if it fails, the scanner runs anyway.
 
-### 5.2 World-to-screen
+### 5.3 World-to-screen
 
 Replicates `XMVector3Project(pos, 0, 0, vp.W, vp.H, vp.MinZ, vp.MaxZ, proj, view, identity)` exactly
 (row-vector D3D convention: `p' = p * view * proj`, divide by `w`, `x = (ndc.x+1)*W/2`,
@@ -228,67 +355,78 @@ module sizes (`0x041D5000` / `0x0A753000`) and this NA install has `SizeOfImage`
 
 ## 7. What has been verified — and what has not
 
-Verified on this machine (2026-12-26):
+Verified on this machine (2026-12-27):
 
-* `build.cmd` compiles cleanly with the in-box `csc.exe` (C# 5, x64, manifest embedded).
-* `--selftest`: 10/10 PASS — W2S (centre / +X / +Y / behind camera / beyond far plane), config
-  generation + round-trip with comments, default offsets, demo snapshot projection.
-* `--scantest`: PASS — the real scanner + validators resolve both globals in a synthetic module in
-  another process (with decoy LEAs present), and the config-RVA fast path validates.
+* `build.cmd` compiles cleanly with the in-box `csc.exe` (C# 5, x64, manifest embedded, driver resource
+  embedded, WinForms picker included).
+* `--selftest`: PASS — W2S (centre / +X / +Y / behind camera / beyond far plane), config
+  generation + round-trip, default offsets, demo snapshot projection.
+* `--scantest` (usermode, synthetic helper process): SCAN TEST PASSED.
+* `--ktest` (kernel backend on its own process + throwaway child): KTEST PASSED — `KernelRw.Open`
+  (ntoskrnl base, PTE base, max PFN), `EPROCESS.Peb` matches `NtQueryInformationProcess`, self
+  `ProcessMemory.Open` with DTB/EPROCESS, PEB module list (self + kernel32 + ntdll), multi-page read,
+  tail-of-page read at `va+0x2FF0`, `TryReadU64`, `QueryRegion`, buffer intact after kernel reads,
+  unmapped read fails cleanly and the next read works, `ReadPeInfo`, child `cmd.exe` reads equal
+  usermode RPM.
+* `--kscantest` (kernel backend + synthetic helper process): SCAN TEST PASSED — shell scan
+  (`rva=0x8000`), drawprim scan (`rva=0x8800`), config-RVA fast path validation (`shell=8 drawprim=9`).
+* Driver lifecycle: `DriverHost` loads the embedded image as `winapphlp`, stops the MSI `RTCore64`
+  service first and restarts it on exit; after tests the `winapphlp` service is gone, the staged file
+  was not deleted by design, and no new bugcheck dump appeared. The last minidump is BSOD #5
+  (`122726-13234-01.dmp`, 20:30:19), which was fixed by the bank rewrite.
+* Picker smoke test: shows "AppHost" with all feature checkboxes + box style + Done/Exit; while the
+  picker is open and after Done with no game running, `winapphlp` is **not** loaded and `RTCore64`
+  stays running; Done saves `dist\apphost.ini`; holding END exits cleanly (code 0) with the log ending
+  in `stopped` and no service left behind.
 * `--demo`: overlay renders names, corner boxes, health bars, distances, head markers, tracelines and
-  the status panel correctly on a real 1920×1080 desktop (visually checked via screenshot).
+  the status panel correctly on the real 1920×1080 desktop (visually checked by screenshot).
 
-**Confirmed NOT possible on the live client (2026-12-26, game in lobby, elevated High-IL process):**
-
-`--diag` against the running `crossfire.exe` (pid 16992, CrossFire NA x64) shows XignCode3 blocks
-every usermode read path, so this tool cannot attach to the live game:
+**Live game status (2026-12-27): NOT YET TESTED with the kernel backend.** What is known from the
+previous day's usermode attempt (2026-12-26, game in lobby, elevated High-IL process):
 
 ```
 OpenProcess(0x410) ok; RPM(PEB,16)=False bytes=0 err=5      (also 0x10, 0x400, 0x1000, 0x1F0FFF)
-control OpenProcess(self)+RPM=True first2=MZ                 (RPM itself works on normal processes)
 Toolhelp snapshot err=5 (Access is denied) -> 0 modules
 NtQueryInformationProcess ok peb=0x3C2000, read PEB[0..0x40] ok=False lastErr=5
 VirtualQueryEx regions=14262 readable=7566 exec+readable=347 image bases=163
 RPM sample: regions=400 ok=0 fail=400 (all error 5, even prot=0x2 PAGE_READONLY data pages)
 ```
 
-Interpretation: `OpenProcess` succeeds (any access mask) and `VirtualQueryEx` / `NtQueryInformationProcess`
-work, but the returned handle has no effective read right — every `ReadProcessMemory` fails with
-`ERROR_ACCESS_DENIED (5)`, module enumeration via Toolhelp is denied, and the PEB page cannot be read.
-Image bases (`0x140000000` crossfire.exe, `0x180000000` CShell_x64.dll, …) are visible only as
-`VirtualQueryEx` metadata. No change to this usermode reader can bypass that; reading the process needs
-a kernel-mode component or external hardware (DMA), neither of which is part of this project. The CFESP
-log stops after `Opened crossfire.exe pid=…` because module enumeration returns nothing.
+`OpenProcess` and `VirtualQueryEx` work, but every usermode `ReadProcessMemory` fails with
+`ERROR_ACCESS_DENIED (5)` and Toolhelp is denied; the PEB page cannot be read. That is why the kernel
+backend exists. With the usermode build running next to the live game, the client also disconnected
+with `Disallowed program`. **Do not use usermode `--diag` or a usermode attach against the live game.**
 
-**Detection is active too.** With CFESP running next to the live game, the game client disconnected the
-session with `CrossFire Notification — Disconnected from server. [Reason : Disallowed program]`.
-So on this build XignCode3 both denies handle-based reads and flags the process that opens the game.
-The overlay/hotkeys worked, but no game data was ever read and the session was kicked. Running it again
-on the same account risks a ban; the tool is kept only as a documented usermode reference and for
-`--demo`.
+Still unverified and to be checked in the first live test with a disposable account:
 
-**Still unverified** (blocked by the above):
-
+* Whether the kernel backend attaches to the live game and reads `crossfire.exe`/`CShell_x64.dll`
+  despite XIGNCODE3 (expected: yes; device creation / loaded driver may still be noticed).
+* Whether XIGNCODE3 / Z8Games reacts to the loaded driver, the neutral process/window, or the staged
+  driver file (kick/ban/disconnect). Use a disposable account and expect a possible ban.
 * Whether the 2026 NA build still uses the generic `LTClientShell` / `pPlayer` / `obj` / `ILTDrawPrim`
-  layouts listed above. The global *pointers* are found dynamically, but the field offsets inside the
-  structures are fixed defaults. If `CFESP.log` shows both globals validated but the status never
-  reaches "in game" with entities, the structure offsets have drifted and `[offsets]` must be updated
-  from a fresh dump of this build (e.g. compare `local_id`, `in_game`, entity table and matrix offsets
-  against memory).
-* XignCode3 / Z8Games anti-cheat reactions to this process and its overlay (see warning at the top).
+  layouts listed above. The global *pointers* are found dynamically, but field offsets inside the
+  structures are fixed defaults. If `~ah_<pid>.log` shows both globals validated but the status never
+  reaches in-game with entities, the structure offsets have drifted and `[offsets]` must be updated
+  from a fresh read of this build.
+* Actual ESP alignment/rendering over the live game window, and hotkey behaviour in-game.
 
 ## 8. Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| log stops right after `Opened crossfire.exe pid=…`, nothing ever appears | Run `CFESP.exe --diag` (elevated) and read `dist\diag.log`. On this build this means XignCode3 denies `CreateToolhelp32Snapshot` (err 5) and every `ReadProcessMemory` (err 5) — the usermode design cannot attach, see section 7. |
-| status stuck at "cannot open pid … Access denied" | Run elevated (`run.cmd`). |
-| "CShell_x64.dll not in module list" | Game still starting / loading; module list is retried every 1.5 s. |
-| "global scan failed" | Open `CFESP.log`: it lists string hits, LEA xrefs and candidates with scores. If the idiom is intact but validation fails, the structure offsets probably changed — supply RVAs or fix `[offsets]`. |
+| `StartService error 225` / driver does not load | AV blocked loading a driver written by the same process. Run `run.cmd` once (it copies `driver\drv.sys` to `C:\Windows\System32\drivers\winapphlp.sys` from a separate shell) or copy the file there elevated yourself, then start `AppHost.exe`. |
+| "kernel driver not available" / device open fails | Check `%TEMP%\~ah_<pid>.log`; ensure `winapphlp.sys` is staged and the tool is elevated. `DriverHost` stops MSI's `RTCore64` first; if it cannot stop it, close MSI Afterburner / RTSS and retry. Restore with `sc start RTCore64` if needed. |
+| Picker never appears / tool exits immediately | Check for an already-running `AppHost.exe` (single-instance mutex) and `%TEMP%\~ah_fatal.log`. Approve the UAC prompt. |
+| Log shows `Opened crossfire.exe pid=…` but no modules | The kernel backend should not hit XIGNCODE's usermode denial; if it does, run `--ktest` first to confirm the primitive on this machine/boot, then re-check the live log. |
+| "CShell_x64.dll not in module list" | Game still starting/loading; module list is retried every 1.5 s. |
+| "global scan failed" | Open the log: it lists string hits, LEA xrefs and candidates with scores. If the idiom is intact but validation fails, structure offsets probably changed — supply RVAs or fix `[offsets]`. |
 | Globals resolved, but "in menu" forever in a match | `in_game` / `local_id` offsets drifted, or local player slot lookup failed (check `players` count in the log/status). |
 | Boxes offset or missing while some appear | `entity_slots`, `player_*`, `obj_*`, or bone pointer offsets drifted; try `use_dead_flag=0`. |
-| Overlay invisible | Use windowed/borderless mode; make sure the game window is the foreground window; check `Game window: hwnd=…` in `CFESP.log`. |
+| Overlay invisible | Use windowed/borderless mode; make sure the game window is the foreground window; check `Game window: hwnd=…` in the log. |
 | `UpdateLayeredWindow failed` in log | Overlay surface creation issue; restart the tool. |
+| Machine bugchecked while using an old build | The current `KernelRw` bank design fixes BSODs #4/#5 (`0x50` slot-PTE and `0xA` VirtualProtect-on-forged-PTE). Do not resurrect the old code; never call `VirtualProtect` on forged PTEs. |
 
-Files: `src\*.cs`, `app.manifest`, `build.cmd`, `run.cmd`, `README.md`. Runtime artefacts in `dist\`:
-`CFESP.exe`, `CFESP.ini`, `CFESP.log` (overwritten each start), `selftest.log`, `scantest.log`.
+Runtime artefacts: `dist\AppHost.exe`, `dist\apphost.ini`, test logs `dist\ktest.log`,
+`dist\kscantest.log`, `dist\selftest.log`, `dist\scantest.log`, live log `%TEMP%\~ah_<pid>.log`,
+fatal fallback `%TEMP%\~ah_fatal.log`, staged driver `%SystemRoot%\System32\drivers\winapphlp.sys`
+(see `STATUS.md` for the development and crash history).

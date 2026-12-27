@@ -97,7 +97,7 @@ namespace CFESP
             Marshal.Copy(d, 0, new IntPtr((long)(at + 3)), 4);
         }
 
-        public static int RunScanTest()
+        public static int RunScanTest(bool kernel)
         {
             StringBuilder log = new StringBuilder();
             int failed = 0;
@@ -133,10 +133,11 @@ namespace CFESP
                 ulong expShell = ulong.Parse(lines[3], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
                 ulong expDp = ulong.Parse(lines[4], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
-                // Independent opener (ReadProcessMemory) targeting the child host.
-                ProcessMemory mem = new ProcessMemory();
-                if (!mem.Open(pid)) { log.AppendLine("FAIL OpenProcess(" + pid + "): " + mem.OpenError); return 1; }
-                log.AppendLine("scan host pid=" + pid + " base=0x" + baseAddr.ToString("X") + " size=0x" + size.ToString("X"));
+                // Independent opener targeting the child host: classic RPM, or the kernel backend
+                // (--kscantest) when the RTold driver is running.
+                ProcessMemory mem = new ProcessMemory(kernel);
+                if (!mem.Open(pid)) { log.AppendLine("FAIL Open(" + pid + ") via " + mem.Backend + ": " + mem.OpenError); return 1; }
+                log.AppendLine("scan host pid=" + pid + " base=0x" + baseAddr.ToString("X") + " size=0x" + size.ToString("X") + " backend=" + mem.Backend);
 
                 Offsets off = new Offsets();
                 ModuleInfo shellMod = new ModuleInfo();
@@ -174,7 +175,7 @@ namespace CFESP
                 if (!ok3) failed++;
                 log.AppendLine((ok3 ? "PASS" : "FAIL") + " config-RVA fast path validation shell=" + v1 + " drawprim=" + v2);
 
-                mem.Close();
+                mem.Dispose();
             }
             catch (Exception ex)
             {
@@ -188,7 +189,7 @@ namespace CFESP
             }
 
             log.AppendLine(failed == 0 ? "SCAN TEST PASSED" : "SCAN TEST FAILED");
-            try { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "scantest.log"), log.ToString(), new UTF8Encoding(false)); } catch { }
+            try { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, kernel ? "kscantest.log" : "scantest.log"), log.ToString(), new UTF8Encoding(false)); } catch { }
             return failed == 0 ? 0 : 1;
         }
     }

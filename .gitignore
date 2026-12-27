@@ -1,4 +1,4 @@
-﻿# build output and logs
+# build output and logs
 dist/
 bin/
 obj/
@@ -7,3 +7,7 @@ obj/
 *.log
 *.user
 .vs/
+
+# local signed driver image (never published)
+driver/
+*.sys

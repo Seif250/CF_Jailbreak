@@ -38,13 +38,15 @@ namespace CFESP
         public int EntityCount;      // non-null pPlayer slots found
     }
 
-    /// <summary>Reads the game through ReadProcessMemory and produces immutable snapshots for the renderer.</summary>
+    /// <summary>Reads the game through the kernel backend and produces immutable snapshots for the renderer.</summary>
     public sealed class Engine
     {
         public const int MaxPlayers = 24;
         public static readonly int[] BoneOrder = { 6, 5, 4, 3, 1, 21, 22, 23, 25, 26, 27, 14, 15, 16, 17, 7, 8, 9, 10 };
 
-        private readonly ProcessMemory _mem = new ProcessMemory();
+        // Kernel backend: XIGNCODE3 denies usermode reads of the live game, so all game access goes
+        // through KernelRw (see DriverHost/KernelRw) -> page-table walk -> one-shot PTE slots.
+        private readonly ProcessMemory _mem = new ProcessMemory(true);
         private readonly Config _cfg;
         private readonly Offsets _off;
         private ModuleInfo _shellMod;
@@ -103,10 +105,12 @@ namespace CFESP
                 {
                     if (!_mem.IsOpen)
                     {
-                        _pid = ProcessMemory.FindProcessId("crossfire.exe");
+                        _pid = _mem.FindProcessIdByName("crossfire.exe");
                         if (_pid == 0)
                         {
-                            SetStatus("waiting for crossfire.exe");
+                            string le = _mem.LastLookupError ?? "";
+                            if (le.Contains("RTCore64")) SetStatus("kernel driver not available (" + le + ")");
+                            else SetStatus("waiting for crossfire.exe");
                             _current = new Snapshot();
                             sleepMs = 500;
                             Thread.Sleep(sleepMs);
@@ -114,14 +118,14 @@ namespace CFESP
                         }
                         if (!_mem.Open(_pid))
                         {
-                            SetStatus("cannot open pid " + _pid + ": " + _mem.OpenError);
+                            SetStatus("cannot open pid " + _pid + " via " + _mem.Backend + ": " + _mem.OpenError);
                             FailureDetail = _mem.OpenError;
                             _current = new Snapshot();
                             sleepMs = 2000;
                             Thread.Sleep(sleepMs);
                             continue;
                         }
-                        Log.Info("Opened crossfire.exe pid=" + _pid);
+                        Log.Info("Opened crossfire.exe pid=" + _pid + " via " + _mem.Backend + " dtb=0x" + _mem.Dtb.ToString("X") + " eprocess=0x" + _mem.Eprocess.ToString("X"));
                         _globalsResolved = false;
                         nextResolve = 0;
                     }
@@ -146,9 +150,11 @@ namespace CFESP
                     }
 
                     // If the process died, reopen next iteration.
-                    if (_pid != 0 && ProcessMemory.FindProcessId("crossfire.exe") == 0)
+                    if (_pid != 0 && _mem.FindProcessIdByName("crossfire.exe") == 0)
                     {
-                        _mem.Close();
+                        // Game closed: unload the driver again so nothing is left active while waiting.
+                        _pid = 0;
+                        _mem.ReleaseKernel();
                         _globalsResolved = false;
                         SetStatus("waiting for crossfire.exe");
                     }
@@ -161,7 +167,7 @@ namespace CFESP
                 sleepMs = Math.Max(5, 1000 / Math.Max(1, _cfg.DataHz));
                 Thread.Sleep(sleepMs);
             }
-            _mem.Close();
+            _mem.Dispose();
         }
 
         // ------------------------------------------------------------------

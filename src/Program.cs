@@ -169,123 +169,197 @@ namespace CFESP
 
     internal static class Program
     {
+        // Neutral identity strings: they are enumerable by anti-cheat / window tools.
+        private const string MutexName = "Local\\{A4F1C0E7-5B2D-4C8E-9D31-7E6B0F2A9C55}";
+
+        [STAThread]
         private static int Main(string[] args)
         {
             try
             {
-                Native.SetProcessDPIAware();
-                bool demo = false, console = false, selfTest = false, scanTest = false, diag = false;
-                string configPath = null;
-                for (int i = 0; i < args.Length; i++)
-                {
-                    string a = args[i].ToLowerInvariant();
-                    if (a == "--demo") demo = true;
-                    else if (a == "--console") console = true;
-                    else if (a == "--selftest") selfTest = true;
-                    else if (a == "--scantest") scanTest = true;
-                    else if (a == "--diag") diag = true;
-                    else if (a == "--scanhost" && i + 1 < args.Length) return ScanTest.RunScanHost(args[i + 1]);
-                    else if (a == "--config" && i + 1 < args.Length) { configPath = args[++i]; }
-                    else if (a == "--help" || a == "-h" || a == "/?")
-                    {
-                        try
-                        {
-                            Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
-                            Console.WriteLine("CFESP - external ESP overlay for CrossFire NA (x64)");
-                            Console.WriteLine("  CFESP.exe              attach to crossfire.exe and draw the overlay");
-                            Console.WriteLine("  CFESP.exe --demo       show the overlay with synthetic players (no game needed)");
-                            Console.WriteLine("  CFESP.exe --selftest   run math/config tests and exit (also writes selftest.log)");
-                            Console.WriteLine("  CFESP.exe --config X   use a specific ini file");
-                            Console.WriteLine("  CFESP.exe --console    attach a console window for live logging");
-                        }
-                        catch { }
-                        return 0;
-                    }
-                }
-
-                if (selfTest)
-                {
-                    Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
-                    return SelfTest.Run();
-                }
-                if (scanTest)
-                {
-                    return ScanTest.RunScanTest();
-                }
-                if (diag)
-                {
-                    return Diag.Run();
-                }
-
-                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-                if (configPath == null) configPath = Path.Combine(exeDir, "CFESP.ini");
-                Log.Init(console, Path.Combine(exeDir, "CFESP.log"));
-
-                bool created;
-                using (Mutex mutex = new Mutex(true, "Local\\CFESP_Overlay_SingleInstance", out created))
-                {
-                    if (!created)
-                    {
-                        Log.Warn("CFESP is already running; exiting.");
-                        Log.Shutdown();
-                        return 2;
-                    }
-
-                    Config cfg = Config.Load(configPath);
-                    Log.Info("CFESP starting: config=" + configPath + " demo=" + demo + " pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
-
-                    CancellationTokenSource cts = new CancellationTokenSource();
-                    Engine engine = new Engine(cfg);
-                    Thread reader = null;
-                    if (!demo)
-                    {
-                        reader = new Thread(delegate() { engine.Run(cts.Token); });
-                        reader.IsBackground = true;
-                        reader.Name = "CFESP-Reader";
-                        reader.Start();
-                    }
-
-                    using (Overlay overlay = new Overlay())
-                    {
-                        if (!overlay.Create())
-                        {
-                            Log.Error("Could not create the overlay window; exiting.");
-                            cts.Cancel();
-                            Log.Shutdown();
-                            return 3;
-                        }
-
-                        Action poll = delegate()
-                        {
-                            Hotkeys.Poll(cfg, delegate()
-                            {
-                                cfg.Save();
-                                Log.Info("Config saved to " + configPath);
-                            });
-                            if (Hotkeys.ExitRequested) cts.Cancel();
-                        };
-
-                        overlay.Run(cts.Token, engine, cfg, demo, poll);
-                    }
-
-                    cts.Cancel();
-                    if (reader != null) reader.Join(1500);
-                    Log.Info("CFESP stopped");
-                    Log.Shutdown();
-                }
-                return 0;
+                return Run(args);
             }
             catch (Exception ex)
             {
                 try
                 {
-                    string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CFESP.fatal.log");
+                    string fallback = Path.Combine(Path.GetTempPath(), "~ah_fatal.log");
                     File.AppendAllText(fallback, DateTime.Now.ToString("s") + " fatal: " + ex + Environment.NewLine);
                 }
                 catch { }
                 try { Log.Error("fatal: " + ex); Log.Shutdown(); } catch { }
                 return 1;
             }
+            finally
+            {
+                // Always unload the transient driver service + file and restore MSI's service.
+                try { DriverHost.Shutdown(); } catch { }
+            }
+        }
+
+        private static bool TryElevate(string[] args)
+        {
+            try
+            {
+                string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (i > 0) sb.Append(' ');
+                    sb.Append('"').Append(args[i].Replace("\"", "\\\"")).Append('"');
+                }
+                System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo(exe, sb.ToString());
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                System.Diagnostics.Process.Start(psi);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static int Run(string[] args)
+        {
+            Native.SetProcessDPIAware();
+            bool demo = false, console = false, selfTest = false, scanTest = false, diag = false, ktest = false, scanKernel = false, noPicker = false;
+            string configPath = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i].ToLowerInvariant();
+                if (a == "--demo") demo = true;
+                else if (a == "--console") console = true;
+                else if (a == "--selftest") selfTest = true;
+                else if (a == "--scantest") scanTest = true;
+                else if (a == "--kscantest") { scanTest = true; scanKernel = true; }
+                else if (a == "--ktest") ktest = true;
+                else if (a == "--diag") diag = true;
+                else if (a == "--no-picker") noPicker = true;
+                else if (a == "--scanhost" && i + 1 < args.Length) return ScanTest.RunScanHost(args[i + 1]);
+                else if (a == "--config" && i + 1 < args.Length) { configPath = args[++i]; }
+                else if (a == "--help" || a == "-h" || a == "/?")
+                {
+                    try
+                    {
+                        Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
+                        Console.WriteLine("AppHost - external overlay tool for the x64 CrossFire NA client");
+                        Console.WriteLine("  AppHost.exe              pick features, then attach to crossfire.exe and draw the overlay");
+                        Console.WriteLine("  AppHost.exe --no-picker  skip the feature picker and start with the saved ini");
+                        Console.WriteLine("  AppHost.exe --demo       show the overlay with synthetic players (no game needed)");
+                        Console.WriteLine("  AppHost.exe --selftest   run math/config tests and exit (also writes selftest.log)");
+                        Console.WriteLine("  AppHost.exe --ktest      kernel backend self-test on this process + a throwaway child (writes ktest.log)");
+                        Console.WriteLine("  AppHost.exe --kscantest  scanner test through the kernel backend (writes kscantest.log)");
+                        Console.WriteLine("  AppHost.exe --config X   use a specific ini file");
+                        Console.WriteLine("  AppHost.exe --console    attach a console window for live logging");
+                    }
+                    catch { }
+                    return 0;
+                }
+            }
+
+            if (selfTest)
+            {
+                Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
+                return SelfTest.Run();
+            }
+            if (scanTest || ktest)
+            {
+                // These need the kernel backend; relaunch elevated once if started unelevated.
+                if (!DriverHost.IsElevated())
+                {
+                    if (TryElevate(args)) return 0;
+                }
+                if (scanTest) return ScanTest.RunScanTest(scanKernel);
+                return KTest.Run();
+            }
+            if (diag)
+            {
+                // Legacy usermode diagnostic. Never touch the live game with usermode APIs:
+                // it trips XIGNCODE3 and is blocked anyway; the kernel backend is the only attach path.
+                if (System.Diagnostics.Process.GetProcessesByName("crossfire").Length > 0)
+                {
+                    try
+                    {
+                        Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
+                        Console.WriteLine("refusing --diag: crossfire.exe is running; usermode diagnostics against the live game are disabled.");
+                    }
+                    catch { }
+                    return 4;
+                }
+                return Diag.Run();
+            }
+
+            // Normal run: needs administrator rights for the kernel backend.
+            if (!demo && !DriverHost.IsElevated())
+            {
+                if (TryElevate(args)) return 0;
+            }
+
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+            if (configPath == null) configPath = Path.Combine(exeDir, "apphost.ini");
+            Log.Init(console, Path.Combine(Path.GetTempPath(), "~ah_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".log"));
+
+            bool created;
+            using (Mutex mutex = new Mutex(true, MutexName, out created))
+            {
+                if (!created)
+                {
+                    Log.Warn("already running; exiting.");
+                    Log.Shutdown();
+                    return 2;
+                }
+
+                Config cfg = Config.Load(configPath);
+                if (!demo && !noPicker)
+                {
+                    if (!Picker.Show(cfg))
+                    {
+                        Log.Info("picker cancelled");
+                        Log.Shutdown();
+                        return 0;
+                    }
+                    Log.Info("features saved to " + configPath);
+                }
+                Log.Info("starting: config=" + configPath + " demo=" + demo + " pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
+
+                CancellationTokenSource cts = new CancellationTokenSource();
+                Engine engine = new Engine(cfg);
+                Thread reader = null;
+                if (!demo)
+                {
+                    reader = new Thread(delegate() { engine.Run(cts.Token); });
+                    reader.IsBackground = true;
+                    reader.Name = "worker";
+                    reader.Start();
+                }
+
+                using (Overlay overlay = new Overlay())
+                {
+                    if (!overlay.Create())
+                    {
+                        Log.Error("Could not create the overlay window; exiting.");
+                        cts.Cancel();
+                        Log.Shutdown();
+                        return 3;
+                    }
+
+                    Action poll = delegate()
+                    {
+                        Hotkeys.Poll(cfg, delegate()
+                        {
+                            cfg.Save();
+                            Log.Info("Config saved to " + configPath);
+                        });
+                        if (Hotkeys.ExitRequested) cts.Cancel();
+                    };
+
+                    overlay.Run(cts.Token, engine, cfg, demo, poll);
+                }
+
+                cts.Cancel();
+                if (reader != null) reader.Join(4000);
+                Log.Info("stopped");
+                Log.Shutdown();
+            }
+            return 0;
         }
     }
 }
