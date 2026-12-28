@@ -1,7 +1,25 @@
 # Status and research notes (2026-12-29)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Previous pushed commit: `46fb19f` (enemies-only alive ESP/aim, body-aligned skeleton, Off/Light recoil, no game resize, auto-exit, picker/launcher).
+Previous pushed commit: `b87a214` (stale/dead read fixes, local slot detection, animated smoothed skeleton, nearest-target aim).
+
+## 2026-12-29 late update 2: 60 fps render smoothness + lower read load
+
+* **GDI+ resource caching in Renderer:** pens/brushes are cached by colour + quantised width
+  instead of being allocated and disposed for every player every frame; removes GC pressure and
+  micro-stutter.
+* **Precise 60 fps frame pacing:** `timeBeginPeriod(1)` around the overlay loop and a hybrid
+  sleep/spin wait for the last sub-millisecond, with drift-free `nextFrame += frameMs`.
+* **Delayed interpolation for ESP only:** overlay records timestamped position samples per enemy
+  each snapshot and renders at `now - 40 ms` (half a 15–20 Hz tick), linearly interpolating
+  between the two surrounding samples with a short velocity lead past the newest sample. Aimbot
+  keeps using the fresh snapshot directly, with its own snapshot-age velocity lead (capped
+  70 ms), so aiming is not delayed while visuals stay smooth.
+* **Read budget + data rate:** once the local team is known, teammates' world-position reads are
+  skipped (HP still polled) and the saved reads let the default snapshot rate rise from 15 Hz to
+  20 Hz (~same kernel page reads/sec). `apphost.ini` updated to `data_hz=20`.
+* Still pending live research: real game bone matrices (needs in-match CharacFX/model dump) and
+  per-weapon recoil profiles.
 
 ## 2026-12-29 late update: live-read fixes, animated skeleton, multi-target nearest aim
 

@@ -17,9 +17,57 @@ namespace CFESP
         private static readonly int[] BoneA = { 1, 3, 4, 5, 4, 7, 8, 9, 4, 14, 15, 16, 1, 21, 22, 1, 25, 26 };
         private static readonly int[] BoneB = { 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 21, 22, 23, 25, 26, 27 };
 
+        // Cached GDI+ resources: creating/disposing pens, brushes and fonts every frame at 60 fps
+        // produces garbage and occasional GC hitches. Keys are colour + quantised width.
+        private static readonly Dictionary<long, Pen> PenCache = new Dictionary<long, Pen>();
+        private static readonly Dictionary<long, Pen> RoundPenCache = new Dictionary<long, Pen>();
+        private static readonly Dictionary<int, SolidBrush> BrushCache = new Dictionary<int, SolidBrush>();
+
         public static Color C(int rgb, int alpha)
         {
             return Color.FromArgb(alpha, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+
+        private static Pen GetPen(Color c, float width)
+        {
+            if (width < 0.5f) width = 0.5f;
+            float qw = (float)Math.Round(width * 4f) / 4f;
+            long key = ((long)(uint)c.ToArgb() << 20) | (long)(qw * 4f);
+            Pen p;
+            if (!PenCache.TryGetValue(key, out p))
+            {
+                p = new Pen(c, qw);
+                PenCache[key] = p;
+            }
+            return p;
+        }
+
+        private static Pen GetRoundPen(Color c, float width)
+        {
+            if (width < 0.5f) width = 0.5f;
+            float qw = (float)Math.Round(width * 4f) / 4f;
+            long key = ((long)(uint)c.ToArgb() << 20) | (long)(qw * 4f);
+            Pen p;
+            if (!RoundPenCache.TryGetValue(key, out p))
+            {
+                p = new Pen(c, qw);
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                RoundPenCache[key] = p;
+            }
+            return p;
+        }
+
+        private static SolidBrush GetBrush(Color c)
+        {
+            int key = c.ToArgb();
+            SolidBrush b;
+            if (!BrushCache.TryGetValue(key, out b))
+            {
+                b = new SolidBrush(c);
+                BrushCache[key] = b;
+            }
+            return b;
         }
 
         private static Color HealthColor(float pct)
@@ -79,26 +127,15 @@ namespace CFESP
             float cx = width * 0.5f;
             float cy = height * 0.5f;
             // Thin dark outline keeps the circle readable on bright scenes.
-            using (Pen shadow = new Pen(Color.FromArgb(110, 0, 0, 0), 3.2f))
-            {
-                g.DrawEllipse(shadow, cx - r, cy - r, r * 2f, r * 2f);
-            }
-            using (Pen pen = new Pen(C(cfg.FovColor, 225), 1.6f))
-            {
-                g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
-            }
+            g.DrawEllipse(GetPen(Color.FromArgb(110, 0, 0, 0), 3.2f), cx - r, cy - r, r * 2f, r * 2f);
+            g.DrawEllipse(GetPen(C(cfg.FovColor, 225), 1.6f), cx - r, cy - r, r * 2f, r * 2f);
             // Small centre dot / tick marks around the crosshair position.
-            using (SolidBrush dot = new SolidBrush(C(cfg.FovColor, 235)))
-            {
-                g.FillEllipse(dot, cx - 2f, cy - 2f, 4f, 4f);
-            }
-            using (Pen tick = new Pen(C(cfg.FovColor, 180), 1.4f))
-            {
-                g.DrawLine(tick, cx - 8f, cy, cx - 4f, cy);
-                g.DrawLine(tick, cx + 4f, cy, cx + 8f, cy);
-                g.DrawLine(tick, cx, cy - 8f, cx, cy - 4f);
-                g.DrawLine(tick, cx, cy + 4f, cx, cy + 8f);
-            }
+            g.FillEllipse(GetBrush(C(cfg.FovColor, 235)), cx - 2f, cy - 2f, 4f, 4f);
+            Pen tick = GetPen(C(cfg.FovColor, 180), 1.4f);
+            g.DrawLine(tick, cx - 8f, cy, cx - 4f, cy);
+            g.DrawLine(tick, cx + 4f, cy, cx + 8f, cy);
+            g.DrawLine(tick, cx, cy - 8f, cx, cy - 4f);
+            g.DrawLine(tick, cx, cy + 4f, cx, cy + 8f);
         }
 
         private static bool Project(Snapshot s, Vec3 world, float sc, float ox, float oy, out float x, out float y)
@@ -145,42 +182,32 @@ namespace CFESP
             {
                 float bottomX = width * 0.5f;
                 float bottomY = height - 1f;
-                using (Pen pen = new Pen(C(cfg.LineColor, 170), 1.1f))
-                {
-                    g.DrawLine(pen, bottomX, bottomY, x + boxW * 0.5f, y + boxH * 0.5f);
-                }
+                g.DrawLine(GetPen(C(cfg.LineColor, 170), 1.1f), bottomX, bottomY, x + boxW * 0.5f, y + boxH * 0.5f);
             }
 
             if (cfg.Boxes)
             {
-                using (Pen pen = new Pen(col, thick))
+                Pen pen = GetPen(col, thick);
+                if (cfg.BoxStyle == 1)
                 {
-                    if (cfg.BoxStyle == 1)
-                    {
-                        float lw = boxW * 0.30f;
-                        float lh = boxH * 0.30f;
-                        if (lw < 2f) lw = Math.Min(2f, boxW * 0.5f);
-                        if (lh < 2f) lh = Math.Min(2f, boxH * 0.5f);
-                        // top-left
-                        g.DrawLine(pen, x, y, x + lw, y); g.DrawLine(pen, x, y, x, y + lh);
-                        // top-right
-                        g.DrawLine(pen, x + boxW, y, x + boxW - lw, y); g.DrawLine(pen, x + boxW, y, x + boxW, y + lh);
-                        // bottom-left
-                        g.DrawLine(pen, x, y + boxH, x + lw, y + boxH); g.DrawLine(pen, x, y + boxH, x, y + boxH - lh);
-                        // bottom-right
-                        g.DrawLine(pen, x + boxW, y + boxH, x + boxW - lw, y + boxH); g.DrawLine(pen, x + boxW, y + boxH, x + boxW, y + boxH - lh);
-                    }
-                    else
-                    {
-                        if (cfg.BoxStyle == 2)
-                        {
-                            using (SolidBrush fill = new SolidBrush(C(rgb, 60)))
-                            {
-                                g.FillRectangle(fill, x, y, boxW, boxH);
-                            }
-                        }
-                        g.DrawRectangle(pen, x, y, boxW, boxH);
-                    }
+                    float lw = boxW * 0.30f;
+                    float lh = boxH * 0.30f;
+                    if (lw < 2f) lw = Math.Min(2f, boxW * 0.5f);
+                    if (lh < 2f) lh = Math.Min(2f, boxH * 0.5f);
+                    // top-left
+                    g.DrawLine(pen, x, y, x + lw, y); g.DrawLine(pen, x, y, x, y + lh);
+                    // top-right
+                    g.DrawLine(pen, x + boxW, y, x + boxW - lw, y); g.DrawLine(pen, x + boxW, y, x + boxW, y + lh);
+                    // bottom-left
+                    g.DrawLine(pen, x, y + boxH, x + lw, y + boxH); g.DrawLine(pen, x, y + boxH, x, y + boxH - lh);
+                    // bottom-right
+                    g.DrawLine(pen, x + boxW, y + boxH, x + boxW - lw, y + boxH); g.DrawLine(pen, x + boxW, y + boxH, x + boxW, y + boxH - lh);
+                }
+                else
+                {
+                    if (cfg.BoxStyle == 2)
+                        g.FillRectangle(GetBrush(C(rgb, 60)), x, y, boxW, boxH);
+                    g.DrawRectangle(pen, x, y, boxW, boxH);
                 }
             }
 
@@ -193,18 +220,9 @@ namespace CFESP
                 float bx = x - bw - 3f;
                 float bh = boxH * pct;
                 float by = y + boxH - bh;
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(140, 30, 30, 30)))
-                {
-                    g.FillRectangle(bg, bx, y, bw, boxH);
-                }
-                using (SolidBrush fg = new SolidBrush(HealthColor(pct)))
-                {
-                    g.FillRectangle(fg, bx, by, bw, bh);
-                }
-                using (Pen outline = new Pen(Color.FromArgb(200, 255, 255, 255), 1f))
-                {
-                    g.DrawRectangle(outline, bx, y, bw, boxH);
-                }
+                g.FillRectangle(GetBrush(Color.FromArgb(140, 30, 30, 30)), bx, y, bw, boxH);
+                g.FillRectangle(GetBrush(HealthColor(pct)), bx, by, bw, bh);
+                g.DrawRectangle(GetPen(Color.FromArgb(200, 255, 255, 255), 1f), bx, y, bw, boxH);
             }
 
             if (cfg.Names && !string.IsNullOrEmpty(p.Name))
@@ -212,12 +230,10 @@ namespace CFESP
                 float tw = g.MeasureString(p.Name, NameFont).Width;
                 float tx = x + (boxW - tw) * 0.5f;
                 float ty = y - NameFont.GetHeight(g) - 2f;
-                using (SolidBrush shadow = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                using (SolidBrush brush = new SolidBrush(C(cfg.NameColor, 255)))
-                {
-                    g.DrawString(p.Name, NameFont, shadow, tx + 1f, ty + 1f);
-                    g.DrawString(p.Name, NameFont, brush, tx, ty);
-                }
+                SolidBrush shadow = GetBrush(Color.FromArgb(200, 0, 0, 0));
+                SolidBrush brush = GetBrush(C(cfg.NameColor, 255));
+                g.DrawString(p.Name, NameFont, shadow, tx + 1f, ty + 1f);
+                g.DrawString(p.Name, NameFont, brush, tx, ty);
             }
 
             if (cfg.Distance && p.Distance > 0f)
@@ -226,12 +242,10 @@ namespace CFESP
                 float tw = g.MeasureString(txt, DistFont).Width;
                 float tx = x + (boxW - tw) * 0.5f;
                 float ty = y + boxH + 2f;
-                using (SolidBrush shadow = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-                using (SolidBrush brush = new SolidBrush(C(cfg.NameColor, 235)))
-                {
-                    g.DrawString(txt, DistFont, shadow, tx + 1f, ty + 1f);
-                    g.DrawString(txt, DistFont, brush, tx, ty);
-                }
+                SolidBrush shadow = GetBrush(Color.FromArgb(200, 0, 0, 0));
+                SolidBrush brush = GetBrush(C(cfg.NameColor, 235));
+                g.DrawString(txt, DistFont, shadow, tx + 1f, ty + 1f);
+                g.DrawString(txt, DistFont, brush, tx, ty);
             }
 
             if (cfg.HeadMarker)
@@ -239,35 +253,28 @@ namespace CFESP
                 // Head centre = 93% of the body height from the feet (the box top is head top).
                 float mhx = fx + (hx - fx) * 0.93f;
                 float mhy = fy + (hy - fy) * 0.93f;
-                using (SolidBrush brush = new SolidBrush(C(cfg.HeadColor, 255)))
-                {
-                    g.FillEllipse(brush, mhx - 2.2f, mhy - 2.2f, 4.4f, 4.4f);
-                }
+                g.FillEllipse(GetBrush(C(cfg.HeadColor, 255)), mhx - 2.2f, mhy - 2.2f, 4.4f, 4.4f);
             }
 
             if (cfg.Skeleton)
             {
-                using (Pen pen = new Pen(col, 1.35f))
+                Pen pen = GetRoundPen(col, 1.35f);
+                if (p.HasBones && p.Bones != null)
                 {
-                    pen.StartCap = LineCap.Round;
-                    pen.EndCap = LineCap.Round;
-                    if (p.HasBones && p.Bones != null)
+                    for (int i = 0; i < BoneA.Length; i++)
                     {
-                        for (int i = 0; i < BoneA.Length; i++)
-                        {
-                            int ia = IndexOfBone(BoneA[i]);
-                            int ib = IndexOfBone(BoneB[i]);
-                            if (ia < 0 || ib < 0 || ia >= p.Bones.Length || ib >= p.Bones.Length) continue;
-                            float ax, ay, bx2, by2;
-                            if (!Project(s, p.Bones[ia], sc, ox, oy, out ax, out ay)) continue;
-                            if (!Project(s, p.Bones[ib], sc, ox, oy, out bx2, out by2)) continue;
-                            g.DrawLine(pen, ax, ay, bx2, by2);
-                        }
+                        int ia = IndexOfBone(BoneA[i]);
+                        int ib = IndexOfBone(BoneB[i]);
+                        if (ia < 0 || ib < 0 || ia >= p.Bones.Length || ib >= p.Bones.Length) continue;
+                        float ax, ay, bx2, by2;
+                        if (!Project(s, p.Bones[ia], sc, ox, oy, out ax, out ay)) continue;
+                        if (!Project(s, p.Bones[ib], sc, ox, oy, out bx2, out by2)) continue;
+                        g.DrawLine(pen, ax, ay, bx2, by2);
                     }
-                    else
-                    {
-                        DrawBodySkeleton(g, pen, s, p, sc, ox, oy);
-                    }
+                }
+                else
+                {
+                    DrawBodySkeleton(g, pen, s, p, sc, ox, oy);
                 }
             }
         }
@@ -400,21 +407,12 @@ namespace CFESP
             float half = size * 0.5f;
             float range = cfg.RadarRange;
 
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0)))
-            {
-                g.FillRectangle(bg, rx, ry, size, size);
-            }
-            using (Pen border = new Pen(Color.FromArgb(170, 255, 255, 255), 1f))
-            {
-                g.DrawRectangle(border, rx, ry, size, size);
-                g.DrawLine(border, cx, ry, cx, ry + size);
-                g.DrawLine(border, rx, cy, rx + size, cy);
-            }
-
-            using (SolidBrush localBrush = new SolidBrush(Color.FromArgb(255, 255, 230, 80)))
-            {
-                g.FillEllipse(localBrush, cx - 3f, cy - 3f, 6f, 6f);
-            }
+            g.FillRectangle(GetBrush(Color.FromArgb(100, 0, 0, 0)), rx, ry, size, size);
+            Pen border = GetPen(Color.FromArgb(170, 255, 255, 255), 1f);
+            g.DrawRectangle(border, rx, ry, size, size);
+            g.DrawLine(border, cx, ry, cx, ry + size);
+            g.DrawLine(border, rx, cy, rx + size, cy);
+            g.FillEllipse(GetBrush(Color.FromArgb(255, 255, 230, 80)), cx - 3f, cy - 3f, 6f, 6f);
             if (!s.LocalAbs.IsFinite) return;
 
             for (int i = 0; i < s.Players.Count; i++)
@@ -428,10 +426,7 @@ namespace CFESP
                 if (metres > range) continue;
                 float px = cx + (dx * 0.0254f / range) * half;
                 float py = cy - (dz * 0.0254f / range) * half;
-                using (SolidBrush dot = new SolidBrush(C(cfg.EnemyColor, 255)))
-                {
-                    g.FillEllipse(dot, px - 2.2f, py - 2.2f, 4.4f, 4.4f);
-                }
+                g.FillEllipse(GetBrush(C(cfg.EnemyColor, 255)), px - 2.2f, py - 2.2f, 4.4f, 4.4f);
             }
         }
 
@@ -458,24 +453,20 @@ namespace CFESP
             if (!string.IsNullOrEmpty(extraLine)) lines.Add(extraLine);
 
             float y = 8f;
-            using (SolidBrush shadow = new SolidBrush(Color.FromArgb(220, 0, 0, 0)))
-            using (SolidBrush text = new SolidBrush(Color.FromArgb(235, 235, 235, 235)))
-            using (SolidBrush accent = new SolidBrush(Color.FromArgb(255, 255, 210, 60)))
+            SolidBrush shadow = GetBrush(Color.FromArgb(220, 0, 0, 0));
+            SolidBrush text = GetBrush(Color.FromArgb(235, 235, 235, 235));
+            SolidBrush accent = GetBrush(Color.FromArgb(255, 255, 210, 60));
+            SolidBrush strip = GetBrush(Color.FromArgb(110, 0, 0, 0));
+            for (int i = 0; i < lines.Count; i++)
             {
-                for (int i = 0; i < lines.Count; i++)
-                {
-                    Font f = i == 0 ? StatusBold : StatusFont;
-                    SolidBrush b = i == 0 ? accent : text;
-                    // Soft dark strip behind each line keeps it readable over bright scenes.
-                    SizeF sz = g.MeasureString(lines[i], f);
-                    using (SolidBrush strip = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
-                    {
-                        g.FillRectangle(strip, 6f, y - 1f, sz.Width + 8f, sz.Height);
-                    }
-                    g.DrawString(lines[i], f, shadow, 10f + 1f, y + 1f);
-                    g.DrawString(lines[i], f, b, 10f, y);
-                    y += sz.Height + 1f;
-                }
+                Font f = i == 0 ? StatusBold : StatusFont;
+                SolidBrush b = i == 0 ? accent : text;
+                // Soft dark strip behind each line keeps it readable over bright scenes.
+                SizeF sz = g.MeasureString(lines[i], f);
+                g.FillRectangle(strip, 6f, y - 1f, sz.Width + 8f, sz.Height);
+                g.DrawString(lines[i], f, shadow, 10f + 1f, y + 1f);
+                g.DrawString(lines[i], f, b, 10f, y);
+                y += sz.Height + 1f;
             }
         }
 

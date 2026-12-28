@@ -37,13 +37,21 @@ namespace CFESP
         private int _lastPidLogged = -1;
         private string _gameDesc = "";
 
-        private sealed class SmoothEntry
+        private sealed class TrackEntry
         {
-            public Vec3 Foot;
-            public bool Init;
+            public Vec3 PrevFoot, CurrFoot;
+            public double PrevMs, CurrMs, LastSeenMs;
+            public bool HasSample;
         }
-        private readonly Dictionary<int, SmoothEntry> _smooth = new Dictionary<int, SmoothEntry>();
-        private double _smoothLastMs;
+        private readonly Dictionary<int, TrackEntry> _tracks = new Dictionary<int, TrackEntry>();
+        private long _lastTrackSnapTime = -1;
+        private double _lastPruneMs;
+        private const double RenderDelayMs = 40.0; // half a 15 Hz tick: smooth interpolation with minimal lag
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint uMilliseconds);
+        [DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint uMilliseconds);
 
         public Overlay()
         {
@@ -217,6 +225,7 @@ namespace CFESP
             double frameMs = 1000.0 / Math.Max(5, cfg.RenderFps);
             double nextFrame = 0;
             int frameCounter = 0;
+            timeBeginPeriod(1); // 1 ms scheduler resolution for steady 60 fps pacing
 
             while (!token.IsCancellationRequested && !_closeRequested)
             {
@@ -230,12 +239,14 @@ namespace CFESP
                     double now = sw.Elapsed.TotalMilliseconds;
                     if (now < nextFrame)
                     {
-                        int wait = (int)Math.Min(10, Math.Max(1, nextFrame - now));
-                        Thread.Sleep(wait);
+                        double rem = nextFrame - now;
+                        if (rem > 2.0) Thread.Sleep((int)(rem - 1.0));
+                        else if (rem > 0.6) Thread.Sleep(0);
+                        else Thread.SpinWait(40);
                         continue;
                     }
-                    nextFrame = now + frameMs;
-                    if (nextFrame < now - 100) nextFrame = now; // recover from long stalls
+                    nextFrame += frameMs;
+                    if (nextFrame < now - 100) nextFrame = now + frameMs; // recover from long stalls
 
                     frameCounter++;
                     int ox, oy, ow, oh;
@@ -260,8 +271,9 @@ namespace CFESP
                         extraLine = BuildDiag(engine);
                         ox = 0; oy = 0; ow = 0; oh = 0;
                         snap = cur;
+                        double nowMs = sw.Elapsed.TotalMilliseconds;
                         if (cur != null && cur.Attached && cur.Players.Count > 0)
-                            SmoothPlayers(cur, sw.Elapsed.TotalMilliseconds);
+                            ProcessSnapshot(cur, nowMs);
                         if (engine.Pid != 0 && cur.Attached)
                         {
                             if (frameCounter % 5 == 0 || _gameHwnd == IntPtr.Zero) RefreshGameWindow(engine.Pid);
@@ -282,7 +294,13 @@ namespace CFESP
                             }
                         }
                         // Mouse-based aim assist / recoil compensation only while the game is foreground.
-                        if (show) Aimbot.Update(snap, cfg, ow, oh);
+                        // Aimbot uses the freshest snapshot (with its own lightweight velocity lead);
+                        // the renderer gets an interpolated snapshot (slightly delayed, much smoother).
+                        if (show)
+                        {
+                            Aimbot.Update(cur, cfg, ow, oh);
+                            snap = BuildRenderSnapshot(cur, nowMs);
+                        }
                     }
 
                     if (!show)
@@ -320,58 +338,132 @@ namespace CFESP
                 }
             }
 
+            timeEndPeriod(1);
             if (_hwnd != IntPtr.Zero) Native.ShowWindow(_hwnd, Native.SW_HIDE);
         }
 
-        // Smooths player positions between kernel snapshots: extrapolates along the measured
-        // velocity for the snapshot's age and low-pass filters the result per frame. This removes
-        // the 15 Hz stepping/lag without changing the ESP/aimbot logic.
-        private void SmoothPlayers(Snapshot snap, double nowMs)
+        // Records one sample per player each time a new kernel snapshot arrives. Samples are
+        // timestamped with the local stopwatch so the renderer can interpolate between consecutive
+        // snapshots at display refresh rate.
+        private void ProcessSnapshot(Snapshot snap, double nowMs)
         {
-            double dt = _smoothLastMs > 0 ? (nowMs - _smoothLastMs) / 1000.0 : 0.016;
-            _smoothLastMs = nowMs;
-            if (dt <= 0 || dt > 0.25) dt = 0.016;
-            float alpha = 1f - (float)Math.Exp(-dt * 24.0);
-            if (alpha < 0.08f) alpha = 0.08f;
-            if (alpha > 0.85f) alpha = 0.85f;
-
-            int ageMs = unchecked(Environment.TickCount - (int)snap.Time);
-            if (ageMs < 0) ageMs = 0;
-            if (ageMs > 90) ageMs = 90;
-            float age = ageMs / 1000f;
-
+            if (snap == null || snap.Time == _lastTrackSnapTime) return;
+            _lastTrackSnapTime = snap.Time;
             for (int i = 0; i < snap.Players.Count; i++)
             {
                 PlayerSnap p = snap.Players[i];
                 if (p == null || p.Health <= 0 || !p.IsEnemy || p.IsAlly) continue;
                 if (!p.Foot.IsFinite || !p.Head.IsFinite) continue;
 
-                Vec3 vel = p.Velocity;
-                float sp = vel.Length();
-                if (!(sp > 0.01f) || float.IsNaN(sp) || float.IsInfinity(sp)) vel = new Vec3(0, 0, 0);
-                Vec3 pred = p.Foot + vel * age;
-
-                SmoothEntry e;
-                if (!_smooth.TryGetValue(p.ClientId, out e))
+                TrackEntry t;
+                if (!_tracks.TryGetValue(p.ClientId, out t))
                 {
-                    e = new SmoothEntry();
-                    _smooth[p.ClientId] = e;
+                    t = new TrackEntry();
+                    _tracks[p.ClientId] = t;
                 }
-                if (!e.Init || (pred - e.Foot).Length() > 160f)
+                if (!t.HasSample)
                 {
-                    e.Foot = pred; // first frame or teleport/respawn: snap immediately
-                    e.Init = true;
+                    t.PrevFoot = p.Foot; t.CurrFoot = p.Foot;
+                    t.PrevMs = nowMs; t.CurrMs = nowMs;
+                    t.HasSample = true;
                 }
                 else
                 {
-                    Vec3 d = (pred - e.Foot) * alpha;
-                    e.Foot = e.Foot + d;
+                    float jump = (p.Foot - t.CurrFoot).Length();
+                    if (jump > 220f)
+                    {
+                        // Respawn / teleport: collapse history so interpolation doesn't fly across the map.
+                        t.PrevFoot = p.Foot; t.PrevMs = nowMs;
+                    }
+                    else
+                    {
+                        t.PrevFoot = t.CurrFoot; t.PrevMs = t.CurrMs;
+                    }
+                    t.CurrFoot = p.Foot; t.CurrMs = nowMs;
                 }
-                Vec3 shift = e.Foot - p.Foot;
-                p.Foot = e.Foot;
-                p.Head = p.Head + shift;
-                p.Abs = p.Abs + shift;
+                t.LastSeenMs = nowMs;
             }
+
+            // Periodically drop tracks of players who left the match.
+            if (nowMs - _lastPruneMs > 2000.0)
+            {
+                _lastPruneMs = nowMs;
+                List<int> dead = null;
+                foreach (KeyValuePair<int, TrackEntry> kv in _tracks)
+                {
+                    if (nowMs - kv.Value.LastSeenMs > 1500.0)
+                    {
+                        if (dead == null) dead = new List<int>();
+                        dead.Add(kv.Key);
+                    }
+                }
+                if (dead != null) for (int i = 0; i < dead.Count; i++) _tracks.Remove(dead[i]);
+            }
+        }
+
+        // Builds a render-only copy of the snapshot with positions sampled at (now - RenderDelayMs):
+        // linear interpolation between the two surrounding samples, or a short velocity lead when
+        // the render time is slightly ahead of the newest sample.
+        private Snapshot BuildRenderSnapshot(Snapshot src, double nowMs)
+        {
+            if (src == null) return new Snapshot();
+            Snapshot r = new Snapshot();
+            r.Time = src.Time; r.Attached = src.Attached; r.InGame = src.InGame;
+            r.LocalValid = src.LocalValid; r.LocalTeam = src.LocalTeam; r.LocalId = src.LocalId;
+            r.LocalAbs = src.LocalAbs; r.LocalAlive = src.LocalAlive;
+            r.HasEye = src.HasEye; r.Eye = src.Eye;
+            r.DrawPrimValid = src.DrawPrimValid; r.View = src.View; r.Proj = src.Proj; r.Vp = src.Vp;
+            r.EntityCount = src.EntityCount; r.ShellLocalId = src.ShellLocalId;
+            r.ActiveCount = src.ActiveCount; r.WithFootCount = src.WithFootCount;
+            r.PoisonCount = src.PoisonCount; r.LocalBy = src.LocalBy;
+
+            double renderT = nowMs - RenderDelayMs;
+            for (int i = 0; i < src.Players.Count; i++)
+            {
+                PlayerSnap p = src.Players[i];
+                if (p == null) continue;
+                PlayerSnap q = new PlayerSnap();
+                q.Name = p.Name; q.ClientId = p.ClientId; q.Team = p.Team;
+                q.Health = p.Health; q.IsAlly = p.IsAlly; q.IsEnemy = p.IsEnemy;
+                q.Head = p.Head; q.Foot = p.Foot; q.Abs = p.Abs;
+                q.Velocity = p.Velocity; q.WalkPhase = p.WalkPhase;
+                q.Distance = p.Distance; q.HasBones = p.HasBones; q.Bones = p.Bones;
+
+                TrackEntry t;
+                if (q.IsEnemy && !q.IsAlly && q.Health > 0 && q.Foot.IsFinite &&
+                    _tracks.TryGetValue(q.ClientId, out t) && t.HasSample)
+                {
+                    Vec3 foot;
+                    if (renderT <= t.PrevMs)
+                    {
+                        foot = t.PrevFoot;
+                    }
+                    else if (renderT >= t.CurrMs)
+                    {
+                        double ahead = (renderT - t.CurrMs) / 1000.0;
+                        if (ahead < 0) ahead = 0;
+                        if (ahead > 0.055) ahead = 0.055;
+                        Vec3 vel = q.Velocity;
+                        float sp = vel.Length();
+                        if (!(sp > 0.01f) || float.IsNaN(sp) || float.IsInfinity(sp)) vel = new Vec3(0, 0, 0);
+                        foot = t.CurrFoot + vel * (float)ahead;
+                    }
+                    else
+                    {
+                        double span = t.CurrMs - t.PrevMs;
+                        float k = span > 0.001 ? (float)((renderT - t.PrevMs) / span) : 1f;
+                        if (k < 0f) k = 0f;
+                        if (k > 1f) k = 1f;
+                        foot = t.PrevFoot + (t.CurrFoot - t.PrevFoot) * k;
+                    }
+                    Vec3 shift = foot - q.Foot;
+                    q.Foot = foot;
+                    q.Head = q.Head + shift;
+                    q.Abs = q.Abs + shift;
+                }
+                r.Players.Add(q);
+            }
+            return r;
         }
 
         private static string BuildDiag(Engine engine)

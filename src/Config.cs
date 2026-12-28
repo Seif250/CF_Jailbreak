@@ -80,7 +80,7 @@ namespace CFESP
         public string Path = "CFESP.ini";
 
         // [general]
-        public int DataHz = 15;
+        public int DataHz = 20;
         public int RenderFps = 60;
         public bool ShowStatus = false;   // keep off in real games: the panel prints diagnostics/hotkeys
 

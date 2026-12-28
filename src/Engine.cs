@@ -88,6 +88,8 @@ namespace CFESP
         private readonly SlotCache[] _slots = new SlotCache[64];
         private readonly ulong[] _slotPtrs = new ulong[64];
         private int _metaCursor;
+        private int _localIdxHint = -1;
+        private int _localTeamHint = 0;
         private long _tickCounter;
         private bool _wasInGame;
         private long _pagesThisTick;
@@ -1727,6 +1729,8 @@ namespace CFESP
                 sc.PosRaw0 = sc.PosRaw1 = sc.PosRaw2 = 0;
             }
             _metaCursor = 0;
+            _localIdxHint = -1;
+            _localTeamHint = 0;
             _slotPtrs[0] = 0;
         }
 
@@ -2021,11 +2025,15 @@ namespace CFESP
                 }
             }
 
-            // --- world position (CharacFX posA) of active slots: every slot every tick
+            // --- world position (CharacFX posA) of active slots. Enemy/unknown-team slots are read
+            //     every tick; once the local team is known, teammates' positions are skipped (their
+            //     HP is still polled) which frees read budget for a higher snapshot rate.
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || sc.Hp <= 0 || !IsUserPointer(sc.Chr) || !sc.PosTrack) continue;
+                if (_localTeamHint > 0 && _localIdxHint >= 0 && i != _localIdxHint && !sc.Poison
+                    && sc.TeamRaw + 1 == _localTeamHint) continue;
                 ReadSlotPos(sc);
             }
 
@@ -2056,7 +2064,7 @@ namespace CFESP
             s.InGame = activeCount > 0;
             if (!s.InGame)
             {
-                if (_wasInGame) { _playerDiagDumped = false; _wasInGame = false; } // log the next match too
+                if (_wasInGame) { _playerDiagDumped = false; _wasInGame = false; _localIdxHint = -1; _localTeamHint = 0; } // log the next match too
                 SetStatus("attached pid " + _pid + " (in menu)");
                 return s;
             }
@@ -2178,6 +2186,8 @@ namespace CFESP
                 s.LocalAbs = new Vec3(float.NaN, float.NaN, float.NaN);
             }
             s.LocalBy = localBy;
+            if (s.LocalValid) { _localIdxHint = s.LocalId; _localTeamHint = s.LocalTeam; }
+            else { _localIdxHint = -1; _localTeamHint = 0; }
 
             // --- one-shot live diagnostic per attach: raw matrices, camera candidates, all slots
             if (diagNow)

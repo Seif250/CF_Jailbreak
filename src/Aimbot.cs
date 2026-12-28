@@ -128,13 +128,22 @@ namespace CFESP
                 // Only living enemies can be targeted: never teammates, never dead players.
                 if (!p.IsEnemy || p.IsAlly || p.Health <= 0) continue;
 
+                // Lead the target by the snapshot's age along its measured velocity so aim
+                // stays on moving enemies between kernel reads.
+                int ageMs = unchecked(Environment.TickCount - (int)s.Time);
+                if (ageMs < 0) ageMs = 0;
+                if (ageMs > 70) ageMs = 70;
+                Vec3 lead = p.Velocity * (ageMs / 1000f);
+                Vec3 foot = p.Foot + lead;
+                Vec3 head = p.Head + lead;
+
                 // p.Head is the top of the head. Aim at the head centre (93% of height) or the
                 // chest (68% of height) measured from the feet.
                 float t = cfg.AimTarget == 1 ? 0.68f : 0.93f;
                 Vec3 world = new Vec3(
-                    p.Foot.X + (p.Head.X - p.Foot.X) * t,
-                    p.Foot.Y + (p.Head.Y - p.Foot.Y) * t,
-                    p.Foot.Z + (p.Head.Z - p.Foot.Z) * t);
+                    foot.X + (head.X - foot.X) * t,
+                    foot.Y + (head.Y - foot.Y) * t,
+                    foot.Z + (head.Z - foot.Z) * t);
 
                 float px, py, pz;
                 if (!W2S.Project(world, s.View, s.Proj, s.Vp, out px, out py, out pz)) continue;
