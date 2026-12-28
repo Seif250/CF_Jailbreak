@@ -275,7 +275,9 @@ namespace CFESP
         // Stick skeleton built in world space from the enemy's foot and head-top, facing the camera.
         // Every joint is a real world point (foot + up*height + cameraRight*width) that goes through
         // the same world-to-screen projection as the ESP, so the figure stays glued to the body
-        // at any distance and perspective.
+        // at any distance and perspective. Limbs swing with the measured walking phase and the
+        // body bobs while moving, so the skeleton animates with the character instead of sliding
+        // as a rigid paper-doll.
         private static void DrawBodySkeleton(Graphics g, Pen pen, Snapshot s, PlayerSnap p, float sc, float ox, float oy)
         {
             Vec3 foot = p.Foot;
@@ -301,32 +303,44 @@ namespace CFESP
                 else right = right * (1f / rl);
             }
 
+            // Speed-driven walk cycle.
+            float speed = p.Velocity.Length();
+            float amp = speed / 190f;
+            if (amp > 1f) amp = 1f;
+            if (amp < 0.08f) amp = 0f;
+            float phase = p.WalkPhase;
+            float sw = (float)Math.Sin(phase) * amp;              // leg / arm swing
+            float bob = Math.Abs((float)Math.Cos(phase)) * amp * 0.018f; // vertical bounce
+            float idle = (float)Math.Sin(Environment.TickCount * 0.0019) * 0.006f * (1f - amp);
+            float upShift = bob; // added to all height fractions
+
             // Joints: (height fraction from feet, sideways fraction of height).
             float cx, cy, topx, topy, botx, boty;
-            if (!Joint(s, foot, right, h, 0.93f, 0f, sc, ox, oy, out cx, out cy)) return;
-            if (!Joint(s, foot, right, h, 1.00f, 0f, sc, ox, oy, out topx, out topy)) return;
-            if (!Joint(s, foot, right, h, 0.855f, 0f, sc, ox, oy, out botx, out boty)) return;
+            if (!Joint(s, foot, right, h, 0.93f + upShift, idle, sc, ox, oy, out cx, out cy)) return;
+            if (!Joint(s, foot, right, h, 1.00f + upShift, idle, sc, ox, oy, out topx, out topy)) return;
+            if (!Joint(s, foot, right, h, 0.855f + upShift, idle, sc, ox, oy, out botx, out boty)) return;
 
             // Head circle: vertical radius from head-top/neck projection.
             float headR = Math.Max(1.5f, Math.Abs(topy - boty) * 0.46f);
             g.DrawEllipse(pen, cx - headR, cy - headR, headR * 2f, headR * 2f);
 
             float nx, ny;
-            if (!Joint(s, foot, right, h, 0.855f, 0f, sc, ox, oy, out nx, out ny)) return;
+            if (!Joint(s, foot, right, h, 0.855f + upShift, idle, sc, ox, oy, out nx, out ny)) return;
             float pelX, pelY;
-            if (!Joint(s, foot, right, h, 0.52f, 0f, sc, ox, oy, out pelX, out pelY)) return;
+            if (!Joint(s, foot, right, h, 0.52f + upShift, idle * 0.5f, sc, ox, oy, out pelX, out pelY)) return;
 
             // Spine (neck -> pelvis).
             g.DrawLine(pen, nx, ny, pelX, pelY);
 
-            // Arms.
+            // Arms: opposite swing to the legs, elbows bend slightly with the stride.
+            float armS = sw * 0.085f;
             float slx, sly, srx, sry, elx, ely, erx, ery, hlx, hly, hrx, hry;
-            if (Joint(s, foot, right, h, 0.82f, -0.115f, sc, ox, oy, out slx, out sly)
-                && Joint(s, foot, right, h, 0.82f, 0.115f, sc, ox, oy, out srx, out sry)
-                && Joint(s, foot, right, h, 0.63f, -0.135f, sc, ox, oy, out elx, out ely)
-                && Joint(s, foot, right, h, 0.63f, 0.135f, sc, ox, oy, out erx, out ery)
-                && Joint(s, foot, right, h, 0.46f, -0.115f, sc, ox, oy, out hlx, out hly)
-                && Joint(s, foot, right, h, 0.46f, 0.115f, sc, ox, oy, out hrx, out hry))
+            if (Joint(s, foot, right, h, 0.82f + upShift, -0.115f + idle, sc, ox, oy, out slx, out sly)
+                && Joint(s, foot, right, h, 0.82f + upShift, 0.115f + idle, sc, ox, oy, out srx, out sry)
+                && Joint(s, foot, right, h, 0.63f + upShift, -0.135f + armS + idle, sc, ox, oy, out elx, out ely)
+                && Joint(s, foot, right, h, 0.63f + upShift, 0.135f + armS + idle, sc, ox, oy, out erx, out ery)
+                && Joint(s, foot, right, h, 0.46f + upShift + Math.Abs(armS) * 0.35f, -0.115f + armS * 1.4f + idle, sc, ox, oy, out hlx, out hly)
+                && Joint(s, foot, right, h, 0.46f + upShift + Math.Abs(armS) * 0.35f, 0.115f + armS * 1.4f + idle, sc, ox, oy, out hrx, out hry))
             {
                 // Shoulder line through neck.
                 g.DrawLine(pen, slx, sly, nx, ny);
@@ -337,14 +351,17 @@ namespace CFESP
                 g.DrawLine(pen, erx, ery, hrx, hry);
             }
 
-            // Legs.
+            // Legs: alternate stride - one leg lifts/swings out while the other plants.
+            float legS = sw * 0.075f;
+            float lLift = Math.Max(0f, sw) * 0.055f;
+            float rLift = Math.Max(0f, -sw) * 0.055f;
             float lhx, lhy, rhx, rhy, lkx, lky, rkx, rky, lfx, lfy, rfx, rfy;
-            if (Joint(s, foot, right, h, 0.52f, -0.06f, sc, ox, oy, out lhx, out lhy)
-                && Joint(s, foot, right, h, 0.52f, 0.06f, sc, ox, oy, out rhx, out rhy)
-                && Joint(s, foot, right, h, 0.27f, -0.062f, sc, ox, oy, out lkx, out lky)
-                && Joint(s, foot, right, h, 0.27f, 0.062f, sc, ox, oy, out rkx, out rky)
-                && Joint(s, foot, right, h, 0.035f, -0.06f, sc, ox, oy, out lfx, out lfy)
-                && Joint(s, foot, right, h, 0.035f, 0.06f, sc, ox, oy, out rfx, out rfy))
+            if (Joint(s, foot, right, h, 0.52f + upShift, -0.06f + idle * 0.5f, sc, ox, oy, out lhx, out lhy)
+                && Joint(s, foot, right, h, 0.52f + upShift, 0.06f + idle * 0.5f, sc, ox, oy, out rhx, out rhy)
+                && Joint(s, foot, right, h, 0.27f + upShift + lLift * 0.5f, -0.062f + legS + idle * 0.5f, sc, ox, oy, out lkx, out lky)
+                && Joint(s, foot, right, h, 0.27f + upShift + rLift * 0.5f, 0.062f + legS + idle * 0.5f, sc, ox, oy, out rkx, out rky)
+                && Joint(s, foot, right, h, 0.035f + upShift + lLift, -0.06f + legS * 1.5f, sc, ox, oy, out lfx, out lfy)
+                && Joint(s, foot, right, h, 0.035f + upShift + rLift, 0.06f + legS * 1.5f, sc, ox, oy, out rfx, out rfy))
             {
                 g.DrawLine(pen, lhx, lhy, rhx, rhy);
                 g.DrawLine(pen, lhx, lhy, lkx, lky);

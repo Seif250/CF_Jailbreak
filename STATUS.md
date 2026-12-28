@@ -1,7 +1,34 @@
 # Status and research notes (2026-12-29)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Previous pushed commit: `719f2bf` (2026-12-28, CPlayerInfo3rd runtime layout, low-rate kernel reads, stick skeleton, enemy-only defaults, fullscreen overlay).
+Previous pushed commit: `46fb19f` (enemies-only alive ESP/aim, body-aligned skeleton, Off/Light recoil, no game resize, auto-exit, picker/launcher).
+
+## 2026-12-29 late update: live-read fixes, animated skeleton, multi-target nearest aim
+
+* **No more stale/dead players:** HP and position reads for loaded slots are now mandatory every
+  tick and no longer dropped when the optional page-read budget runs out. Failed HP reads no
+  longer keep the previous value: a slot whose HP could not be refreshed for >350 ms is treated
+  as dead, and snapshot building also drops players with stale HP (>350 ms) or stale position
+  (>400 ms). This fixes high-index slots showing a corpse/skeleton after death and high-index
+  slots freezing in place.
+* **Local player detection:** poison sentinel (first-person CharacFX) is preferred when unique;
+  `LTClientShell.LocalId` is only trusted if that slot has the sentinel or its foot is plausibly
+  under the camera eye; otherwise the active player nearest the eye is used, and an implausible
+  local foot falls back to the eye-derived ground position. Fixes `LocalId=0` picking a stale
+  menu slot instead of the actual local player.
+* **Smooth skeleton movement:** engine now estimates a smoothed world velocity and a
+  distance-driven walk phase per active slot; overlay extrapolates each player along that
+  velocity for the snapshot age and low-pass filters positions per frame (with teleport snap).
+  Skeleton limbs now swing/bob with the walk phase (opposite arm/leg strides, foot lift, idle
+  sway) instead of gliding as a rigid paper-doll. (No real game bone matrices are read yet;
+  stick skeleton remains procedural.)
+* **Aimbot target selection:** every frame picks the living enemy strictly nearest to the
+  crosshair centre among all enemies inside the FOV circle (so with 2–5 enemies in the circle
+  it always tracks the closest one and switches immediately when a nearer one enters). Old
+  35% hysteresis lock removed. Combined Light recoil + aim pull retained.
+* Live log from earlier run confirmed valid view/projection matrices, real enemy foot
+  positions, working local detection and aim/recoil counters; visual verification in a fresh
+  match still required from the user.
 
 ## 2026-12-29 update: user-requested fixes (window, enemies-only, bone/body, recoil, auto-exit, picker, launcher)
 

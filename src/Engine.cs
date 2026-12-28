@@ -19,6 +19,8 @@ namespace CFESP
         public Vec3 Head;
         public Vec3 Foot;
         public Vec3 Abs;
+        public Vec3 Velocity;       // smoothed world velocity (units/sec) for render prediction
+        public float WalkPhase;     // accumulated distance phase for limb swing
         public float Distance;      // metres
         public bool HasBones;
         public Vec3[] Bones;        // 19 entries in BONE_ORDER, or null
@@ -42,6 +44,11 @@ namespace CFESP
         public Viewport Vp;
         public List<PlayerSnap> Players = new List<PlayerSnap>();
         public int EntityCount;      // non-null pPlayer slots found
+        public int ShellLocalId = -1; // LTClientShell.LocalId (0x4DC): local player's slot / ClientID
+        public int ActiveCount;      // active slots with hp>0 and a CharacFX pointer
+        public int WithFootCount;    // active slots with a plausible world foot position
+        public int PoisonCount;      // slots whose CharacFX posA is the local first-person sentinel
+        public int LocalBy;          // 0 none, 1 poison sentinel, 2 camera-nearest, 3 shell LocalId
     }
 
     /// <summary>Reads the game through the kernel backend and produces immutable snapshots for the renderer.</summary>
@@ -73,6 +80,7 @@ namespace CFESP
         private readonly byte[] _workBuf = new byte[0x8000];
         private readonly byte[] _posBuf = new byte[12];
         private readonly byte[] _hpBuf = new byte[4];
+        private readonly byte[] _lidBuf = new byte[4];
         private readonly byte[] _vt8 = new byte[8];
         private readonly byte[] _dpBuf = new byte[0x98];
         private readonly byte[] _shellBuf = new byte[0x1000];
@@ -81,6 +89,7 @@ namespace CFESP
         private readonly ulong[] _slotPtrs = new ulong[64];
         private int _metaCursor;
         private long _tickCounter;
+        private bool _wasInGame;
         private long _pagesThisTick;
         private long _readsLogTick;
         private long _readsLogBase;
@@ -205,6 +214,9 @@ namespace CFESP
                                 Log.Info("state: inGame=" + (snap.InGame ? 1 : 0) + " dp=" + (snap.DrawPrimValid ? 1 : 0)
                                     + " localValid=" + (snap.LocalValid ? 1 : 0) + " localId=" + snap.LocalId + " team=" + snap.LocalTeam
                                     + " entities=" + snap.EntityCount + " players=" + snap.Players.Count + " alive=" + (snap.LocalAlive ? 1 : 0)
+                                    + " lid=" + snap.ShellLocalId + " active=" + snap.ActiveCount + " withFoot=" + snap.WithFootCount
+                                    + " poison=" + snap.PoisonCount + " by=" + snap.LocalBy
+                                    + " aimTicks=" + Aimbot.AimTicks + " recoilTicks=" + Aimbot.RecoilTicks + " combatTicks=" + Aimbot.CombatPullTicks
                                     + " pagesTick=" + _pagesThisTick + " readsPerSec=" + rps.ToString("0", CultureInfo.InvariantCulture)
                                     + " | " + _status);
                             }
@@ -1458,11 +1470,15 @@ namespace CFESP
             public int TeamRaw;
             public int Armor;
             public long MetaTick;
+            public long HpTick, PosTick;
             public bool PosTrack;
             public bool FootReadOk;
             public bool HasFoot;
             public bool Poison;
             public Vec3 Foot;
+            public Vec3 Vel;
+            public float Phase;
+            public int HpFail, PosFail;
             public uint PosRaw0, PosRaw1, PosRaw2;
         }
 
@@ -1705,8 +1721,10 @@ namespace CFESP
                 if (sc == null) continue;
                 sc.Ptr = 0; sc.Vt = 0; sc.Chr = 0; sc.LayoutOk = false; sc.MetaLoaded = false;
                 sc.Name = ""; sc.Hp = 0; sc.TeamRaw = 0; sc.Armor = 0; sc.MetaTick = 0;
+                sc.HpTick = 0; sc.PosTick = 0; sc.HpFail = 0; sc.PosFail = 0;
                 sc.PosTrack = false; sc.FootReadOk = false; sc.HasFoot = false; sc.Poison = false;
-                sc.Foot = new Vec3(0, 0, 0); sc.PosRaw0 = sc.PosRaw1 = sc.PosRaw2 = 0;
+                sc.Foot = new Vec3(0, 0, 0); sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
+                sc.PosRaw0 = sc.PosRaw1 = sc.PosRaw2 = 0;
             }
             _metaCursor = 0;
             _slotPtrs[0] = 0;
@@ -1721,12 +1739,14 @@ namespace CFESP
                 sc.Ptr = 0; sc.Vt = 0; sc.Chr = 0; sc.MetaLoaded = false; sc.LayoutOk = false;
                 sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false;
                 sc.Name = ""; sc.Hp = 0; sc.TeamRaw = 0; sc.Armor = 0;
+                sc.HpTick = 0; sc.PosTick = 0; sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
                 return;
             }
             if (ptr != sc.Ptr)
             {
                 sc.Ptr = ptr; sc.MetaLoaded = false; sc.LayoutOk = false; sc.Name = ""; sc.Hp = 0;
                 sc.TeamRaw = 0; sc.Armor = 0; sc.Chr = 0; sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false;
+                sc.HpTick = 0; sc.PosTick = 0; sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
                 firstSight = true;
             }
             if (firstSight || !sc.MetaLoaded)
@@ -1752,10 +1772,11 @@ namespace CFESP
             if (L.CharOff >= 0) sc.Chr = BitConverter.ToUInt64(_workBuf, L.CharOff);
             sc.MetaLoaded = true;
             sc.MetaTick = now;
+            if (L.HpOff >= 0) sc.HpTick = now;
             if (sc.Hp > 0 && IsUserPointer(sc.Chr))
             {
                 sc.PosTrack = true;
-                if (firstSight) { sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false; }
+                if (firstSight) { sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false; sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0; }
             }
         }
 
@@ -1765,8 +1786,11 @@ namespace CFESP
             if (!ReadTick(sc.Chr + (ulong)_off.CharFxPos, _posBuf, 0, 12))
             {
                 sc.FootReadOk = false;
+                sc.PosFail++;
+                if (sc.PosFail >= 2) { sc.HasFoot = false; sc.Vel = new Vec3(0, 0, 0); }
                 return;
             }
+            long now = Environment.TickCount;
             uint r0 = BitConverter.ToUInt32(_posBuf, 0), r1 = BitConverter.ToUInt32(_posBuf, 4), r2 = BitConverter.ToUInt32(_posBuf, 8);
             sc.PosRaw0 = r0; sc.PosRaw1 = r1; sc.PosRaw2 = r2;
             sc.FootReadOk = true;
@@ -1776,19 +1800,53 @@ namespace CFESP
             {
                 // First-person model: posA is the -1.7014e38 sentinel, keep re-checking only at meta refresh cadence.
                 sc.Poison = true; sc.HasFoot = false; sc.PosTrack = false;
+                sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0;
             }
-            else if (IsPlausiblePos(f) && !f.IsZero)
+            else if (IsPlausiblePos(f) && f.Length() > 0.5f)
             {
+                // Real world position (world units are inches). Estimate a smoothed velocity from
+                // consecutive samples and advance a distance-driven walk phase for the skeleton.
+                if (sc.HasFoot && sc.PosTick != 0)
+                {
+                    long ms = unchecked(now - sc.PosTick);
+                    if (ms >= 4 && ms <= 400)
+                    {
+                        Vec3 disp = f - sc.Foot;
+                        float dist = disp.Length();
+                        if (dist < 1.2f)
+                        {
+                            sc.Vel = sc.Vel * 0.55f;
+                        }
+                        else
+                        {
+                            float dts = ms / 1000f;
+                            Vec3 raw = disp * (1f / dts);
+                            float sp = raw.Length();
+                            if (sp > 900f) raw = raw * (900f / sp);
+                            sc.Vel = sc.Vel * 0.35f + raw * 0.65f;
+                            sc.Phase += dist * 0.055f;
+                            if (sc.Phase > 6.2831853f) sc.Phase -= 6.2831853f;
+                            if (sc.Phase < 0f) sc.Phase += 6.2831853f;
+                        }
+                    }
+                }
+                else
+                {
+                    sc.Vel = new Vec3(0, 0, 0);
+                }
                 sc.Poison = false; sc.HasFoot = true; sc.Foot = f;
+                sc.PosTick = now; sc.PosFail = 0;
             }
             else if (IsPlausiblePos(f))
             {
-                // (0,0,0) = player not in PVS yet: keep polling cheaply (1 page per tick).
-                sc.Poison = false; sc.HasFoot = false;
+                // (0,0,0) / denormal garbage = player not in PVS yet: keep polling cheaply (1 page per tick).
+                sc.Poison = false; sc.HasFoot = false; sc.Vel = new Vec3(0, 0, 0); sc.PosTick = now; sc.PosFail = 0;
             }
             else
             {
-                sc.Poison = false; sc.HasFoot = false; sc.PosTrack = false;
+                sc.Poison = false; sc.HasFoot = false; sc.Vel = new Vec3(0, 0, 0);
+                sc.PosFail++;
+                if (sc.PosFail >= 3) sc.PosTrack = false;
             }
         }
 
@@ -1799,18 +1857,23 @@ namespace CFESP
             if (sc.Layout.HpOff < 0) return;
             if (!ReadTick(sc.Ptr + (ulong)sc.Layout.HpOff, _hpBuf, 0, 4))
             {
+                sc.HpFail++;
                 return;
             }
             int hp = BitConverter.ToInt32(_hpBuf, 0);
             if (hp < 0) hp = 0;
             bool wasAlive = sc.Hp > 0;
             sc.Hp = hp;
+            sc.HpTick = Environment.TickCount;
+            sc.HpFail = 0;
             if (hp <= 0)
             {
                 // Keep Poison so a dead local player can still be identified for team colours/spectating.
                 sc.PosTrack = false;
                 sc.HasFoot = false;
                 sc.FootReadOk = false;
+                sc.Vel = new Vec3(0, 0, 0);
+                sc.PosTick = 0;
             }
             else if (!wasAlive)
             {
@@ -1822,6 +1885,9 @@ namespace CFESP
                 sc.Poison = false;
                 sc.PosTrack = false;
                 sc.FootReadOk = false;
+                sc.Vel = new Vec3(0, 0, 0);
+                sc.PosTick = 0;
+                sc.Phase = 0f;
             }
         }
 
@@ -1890,6 +1956,20 @@ namespace CFESP
                 _slotPtrs[i] = so + 8 <= hdr ? BitConverter.ToUInt64(_shellBuf, so) : 0UL;
             }
 
+            // --- local player's slot / ClientID from LTClientShell.LocalId (1 extra page per tick).
+            //     It is 0..23 and matches the slot index; -1/out of range means "not set".
+            int shellLid = -1;
+            if (IsUserPointer(_shellGlobalVa))
+            {
+                Array.Clear(_lidBuf, 0, 4);
+                if (ReadTick(_shellGlobalVa + (ulong)_off.LocalId, _lidBuf, 0, 4))
+                {
+                    int lid = BitConverter.ToInt32(_lidBuf, 0);
+                    if (lid >= 0 && lid < nSlots) shellLid = lid;
+                }
+            }
+            s.ShellLocalId = shellLid;
+
             // --- metadata refresh: round-robin, at most 2 slots per snapshot, spread over ticks
             int loads = 0;
             for (int step = 0; step < nSlots && loads < 2; step++)
@@ -1921,7 +2001,9 @@ namespace CFESP
             }
 
             // --- live HP poll: active slots every tick (dead players vanish immediately); dead slots
-            //     only every 4th tick so respawns are picked up quickly without wasting reads.
+            //     only every 4th tick so respawns are picked up quickly. HP and position reads are
+            //     mandatory and never skipped because of the optional-refresh budget, otherwise a
+            //     high-index slot can show stale HP (dead player still drawn) or a frozen position.
             _tickCounter++;
             bool pollDead = (_tickCounter & 3) == 0;
             for (int i = 0; i < nSlots; i++)
@@ -1929,16 +2011,21 @@ namespace CFESP
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || !IsUserPointer(sc.Ptr)) continue;
                 if (sc.Hp <= 0 && !pollDead) continue;
-                if (_pagesThisTick + 1 > budget) break;
                 ReadSlotHp(sc);
+                // If HP could not be read for >350 ms, treat the player as dead so a stale HP
+                // value can never keep a corpse/skeleton on screen.
+                if (sc.Hp > 0 && sc.HpTick != 0 && unchecked(now - sc.HpTick) > 350)
+                {
+                    sc.Hp = 0; sc.HasFoot = false; sc.PosTrack = false;
+                    sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0;
+                }
             }
 
-            // --- world position (CharacFX posA) of active slots
+            // --- world position (CharacFX posA) of active slots: every slot every tick
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || sc.Hp <= 0 || !IsUserPointer(sc.Chr) || !sc.PosTrack) continue;
-                if (_pagesThisTick + 1 > budget) break;
                 ReadSlotPos(sc);
             }
 
@@ -1963,15 +2050,21 @@ namespace CFESP
                 }
             }
             s.EntityCount = entityCount;
+            s.ActiveCount = activeCount;
+            s.WithFootCount = withFoot;
+            s.PoisonCount = poisonCount;
             s.InGame = activeCount > 0;
             if (!s.InGame)
             {
+                if (_wasInGame) { _playerDiagDumped = false; _wasInGame = false; } // log the next match too
                 SetStatus("attached pid " + _pid + " (in menu)");
                 return s;
             }
+            _wasInGame = true;
 
-            // --- one-shot diagnostic burst: make sure every slot + position is loaded before logging
-            bool diagNow = !_playerDiagDumped;
+            // --- one-shot diagnostic burst once a real match is running (2+ active players),
+            //     so the log contains the real in-match view/projection and slot layout.
+            bool diagNow = !_playerDiagDumped && activeCount >= 2;
             if (diagNow)
             {
                 for (int i = 0; i < nSlots; i++)
@@ -1999,6 +2092,9 @@ namespace CFESP
                     if (IsUserPointer(sc.Chr) && sc.Poison) { poisonCount++; poisonLocal = sc; }
                 }
                 s.EntityCount = entityCount;
+                s.ActiveCount = activeCount;
+                s.WithFootCount = withFoot;
+                s.PoisonCount = poisonCount;
                 s.InGame = activeCount > 0;
                 if (!s.InGame)
                 {
@@ -2007,31 +2103,62 @@ namespace CFESP
                 }
             }
 
-            // --- local player: the local CharacFX keeps posA poisoned (0xFF000000 sentinel) because
-            //     the first-person model never receives a world transform. Fall back to the active
-            //     player nearest to the camera eye only when the sentinel is missing/ambiguous.
+            // --- local player, in order of reliability:
+            //     1) LTClientShell.LocalId (0x4DC) = the local player's slot index (stable, works even
+            //        when the local model has a real world position or the camera eye is unknown);
+            //     2) the single CharacFX whose posA is the first-person sentinel (0xFF000000 x3);
+            //     3) the active player nearest to the camera eye (last resort).
             int localBy = 0;
             SlotCache local = null;
-            if (poisonCount == 1) { local = poisonLocal; localBy = 1; }
-            if (local == null)
+            SlotCache shellSlot = null;
+            if (shellLid >= 0)
             {
-                if (hasEye)
+                SlotCache sc = _slots[shellLid];
+                if (sc != null && sc.Ptr != 0 && sc.MetaLoaded && sc.LayoutOk && IsUserPointer(sc.Chr)
+                    && (sc.Hp > 0 || sc.Poison || sc.HasFoot))
+                    shellSlot = sc;
+            }
+            // A slot position is "near the camera" when it sits under the local eye like a real
+            // local player (horizontally close, roughly one eye-height below). If LocalId points to
+            // a slot whose foot is far from the eye (e.g. a stale/menu model), don't trust its foot.
+            SlotCache nearEye = null;
+            if (hasEye)
+            {
+                float best = float.MaxValue;
+                for (int i = 0; i < nSlots; i++)
                 {
-                    float best = float.MaxValue;
-                    for (int i = 0; i < nSlots; i++)
-                    {
-                        SlotCache sc = _slots[i];
-                        if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !sc.HasFoot) continue;
-                        float h = HorizDist(sc.Foot, eye);
-                        float above = eye.Y - sc.Foot.Y;
-                        if (h > _off.LocalMaxHoriz || above < _off.LocalMinAbove || above > _off.LocalMaxAbove) continue;
-                        float score = h + 0.25f * Math.Abs(above - 64f);
-                        if (score < best) { best = score; local = sc; localBy = 2; }
-                    }
+                    SlotCache sc = _slots[i];
+                    if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !sc.HasFoot) continue;
+                    float h = HorizDist(sc.Foot, eye);
+                    float above = eye.Y - sc.Foot.Y;
+                    if (h > _off.LocalMaxHoriz || above < _off.LocalMinAbove || above > _off.LocalMaxAbove) continue;
+                    float score = h + 0.25f * Math.Abs(above - 64f);
+                    if (score < best) { best = score; nearEye = sc; }
                 }
             }
+            if (poisonCount == 1) { local = poisonLocal; localBy = 1; }
+            if (local == null && shellSlot != null)
+            {
+                // Prefer LocalId when its slot either has the first-person sentinel or sits near
+                // the camera eye; otherwise use the camera-nearest active player for identity.
+                bool near = nearEye == shellSlot;
+                if (shellSlot.Poison || near || !hasEye || shellSlot.Hp <= 0)
+                {
+                    local = shellSlot; localBy = 3;
+                }
+            }
+            if (local == null && nearEye != null) { local = nearEye; localBy = 2; }
+            // Last resort: keep the LocalId slot for team detection even if its foot is implausible.
+            if (local == null && shellSlot != null) { local = shellSlot; localBy = 3; }
 
             bool localHasFoot = local != null && local.HasFoot;
+            if (localHasFoot && local != null && hasEye)
+            {
+                float h = HorizDist(local.Foot, eye);
+                float above = eye.Y - local.Foot.Y;
+                if (h > _off.LocalMaxHoriz || above < _off.LocalMinAbove || above > _off.LocalMaxAbove)
+                    localHasFoot = false; // implausible foot: use eye-derived ground position instead
+            }
             if (local != null)
             {
                 s.LocalValid = true;
@@ -2050,6 +2177,7 @@ namespace CFESP
                 s.LocalAlive = false;
                 s.LocalAbs = new Vec3(float.NaN, float.NaN, float.NaN);
             }
+            s.LocalBy = localBy;
 
             // --- one-shot live diagnostic per attach: raw matrices, camera candidates, all slots
             if (diagNow)
@@ -2105,8 +2233,10 @@ namespace CFESP
             {
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !IsUserPointer(sc.Chr)) continue;
+                if (sc.HpTick == 0 || unchecked(now - sc.HpTick) > 350) continue; // no fresh HP = never draw
                 if (sc == local) continue;
                 if (!sc.HasFoot) continue;
+                if (sc.PosTick == 0 || unchecked(now - sc.PosTick) > 400) continue; // no fresh position
                 if (!haveLocalTeam) continue;
                 int team = sc.TeamRaw + 1;
                 if (team == s.LocalTeam) continue; // teammate: no ESP, no aim
@@ -2119,6 +2249,8 @@ namespace CFESP
                 p.Name = sc.Name.Length > 0 ? sc.Name : ("Player" + sc.Index);
                 p.Foot = sc.Foot;
                 p.Abs = sc.Foot;
+                p.Velocity = sc.Vel;
+                p.WalkPhase = sc.Phase;
                 p.Head = new Vec3(sc.Foot.X, sc.Foot.Y + _off.HeadHeight, sc.Foot.Z);
                 float dist = 0f;
                 // Game world units are inches (player height 72 = 6 ft), so 1 unit = 0.0254 m.

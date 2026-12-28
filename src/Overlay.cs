@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -35,6 +36,14 @@ namespace CFESP
         private IntPtr _gameHwnd = IntPtr.Zero;
         private int _lastPidLogged = -1;
         private string _gameDesc = "";
+
+        private sealed class SmoothEntry
+        {
+            public Vec3 Foot;
+            public bool Init;
+        }
+        private readonly Dictionary<int, SmoothEntry> _smooth = new Dictionary<int, SmoothEntry>();
+        private double _smoothLastMs;
 
         public Overlay()
         {
@@ -251,6 +260,8 @@ namespace CFESP
                         extraLine = BuildDiag(engine);
                         ox = 0; oy = 0; ow = 0; oh = 0;
                         snap = cur;
+                        if (cur != null && cur.Attached && cur.Players.Count > 0)
+                            SmoothPlayers(cur, sw.Elapsed.TotalMilliseconds);
                         if (engine.Pid != 0 && cur.Attached)
                         {
                             if (frameCounter % 5 == 0 || _gameHwnd == IntPtr.Zero) RefreshGameWindow(engine.Pid);
@@ -310,6 +321,57 @@ namespace CFESP
             }
 
             if (_hwnd != IntPtr.Zero) Native.ShowWindow(_hwnd, Native.SW_HIDE);
+        }
+
+        // Smooths player positions between kernel snapshots: extrapolates along the measured
+        // velocity for the snapshot's age and low-pass filters the result per frame. This removes
+        // the 15 Hz stepping/lag without changing the ESP/aimbot logic.
+        private void SmoothPlayers(Snapshot snap, double nowMs)
+        {
+            double dt = _smoothLastMs > 0 ? (nowMs - _smoothLastMs) / 1000.0 : 0.016;
+            _smoothLastMs = nowMs;
+            if (dt <= 0 || dt > 0.25) dt = 0.016;
+            float alpha = 1f - (float)Math.Exp(-dt * 24.0);
+            if (alpha < 0.08f) alpha = 0.08f;
+            if (alpha > 0.85f) alpha = 0.85f;
+
+            int ageMs = unchecked(Environment.TickCount - (int)snap.Time);
+            if (ageMs < 0) ageMs = 0;
+            if (ageMs > 90) ageMs = 90;
+            float age = ageMs / 1000f;
+
+            for (int i = 0; i < snap.Players.Count; i++)
+            {
+                PlayerSnap p = snap.Players[i];
+                if (p == null || p.Health <= 0 || !p.IsEnemy || p.IsAlly) continue;
+                if (!p.Foot.IsFinite || !p.Head.IsFinite) continue;
+
+                Vec3 vel = p.Velocity;
+                float sp = vel.Length();
+                if (!(sp > 0.01f) || float.IsNaN(sp) || float.IsInfinity(sp)) vel = new Vec3(0, 0, 0);
+                Vec3 pred = p.Foot + vel * age;
+
+                SmoothEntry e;
+                if (!_smooth.TryGetValue(p.ClientId, out e))
+                {
+                    e = new SmoothEntry();
+                    _smooth[p.ClientId] = e;
+                }
+                if (!e.Init || (pred - e.Foot).Length() > 160f)
+                {
+                    e.Foot = pred; // first frame or teleport/respawn: snap immediately
+                    e.Init = true;
+                }
+                else
+                {
+                    Vec3 d = (pred - e.Foot) * alpha;
+                    e.Foot = e.Foot + d;
+                }
+                Vec3 shift = e.Foot - p.Foot;
+                p.Foot = e.Foot;
+                p.Head = p.Head + shift;
+                p.Abs = p.Abs + shift;
+            }
         }
 
         private static string BuildDiag(Engine engine)

@@ -39,11 +39,14 @@ namespace CFESP
         private static int _targetCid;
         private static double _recoilAcc;
         private static int _lastRecoilTick;
+        private static double _combatAcc;
+        private static int _lastCombatTick;
 
         // Diagnostic counters exposed to the status panel.
         public static int TargetCid;
         public static long AimTicks;
         public static long RecoilTicks;
+        public static long CombatPullTicks;
         public static int LastMoveX, LastMoveY;
 
         private static bool Down(int vk)
@@ -112,12 +115,12 @@ namespace CFESP
             float radius = Math.Max(4f, (float)cfg.FovSize);
             float radius2 = radius * radius;
 
+            // Pick the enemy closest to the crosshair centre among ALL living enemies inside the
+            // FOV circle (whether there are 2, 5 or more in the circle). Re-evaluated every frame
+            // so if a nearer enemy enters the circle the aim switches to them immediately.
             int bestCid = 0;
             float bestD2 = float.MaxValue;
             float bestX = 0f, bestY = 0f;
-            int lockCid = 0;
-            float lockD2 = float.MaxValue;
-            float lockX = 0f, lockY = 0f;
 
             for (int i = 0; i < s.Players.Count; i++)
             {
@@ -145,19 +148,17 @@ namespace CFESP
                 if (d2 > radius2) continue;
 
                 if (d2 < bestD2) { bestD2 = d2; bestCid = p.ClientId; bestX = x; bestY = y; }
-                if (p.ClientId == _targetCid) { lockD2 = d2; lockCid = p.ClientId; lockX = x; lockY = y; }
             }
 
-            // Hysteresis: keep the current target unless another one is clearly closer to the crosshair.
-            bool useLock = lockCid != 0 && lockD2 <= bestD2 * 1.35f;
-            if (!useLock && bestCid == 0)
+            if (bestCid == 0)
             {
                 ResetAim();
                 return;
             }
-            int cid = useLock ? lockCid : bestCid;
-            float tx = useLock ? lockX : bestX;
-            float ty = useLock ? lockY : bestY;
+            if (bestCid != _targetCid) { _fracX = 0; _fracY = 0; } // clean switch to the nearer enemy
+            int cid = bestCid;
+            float tx = bestX;
+            float ty = bestY;
             _targetCid = cid;
             TargetCid = cid;
 
@@ -171,7 +172,11 @@ namespace CFESP
             }
 
             // Smoothing: gain = 1 / (smooth + 1); capped per frame so high game sensitivity doesn't whip.
+            // While firing with recoil Light, the aim snaps 2.4x harder so the crosshair stays glued
+            // to the target as the weapon kicks, and an extra downward pull is added below.
             float gain = 1f / (Math.Max(1, cfg.AimSmooth) + 1f);
+            bool combat = cfg.RecoilMode == 1 && Down(VK_LBUTTON);
+            if (combat) gain = Math.Min(0.9f, gain * 2.4f);
             float mx = ddx * gain;
             float my = ddy * gain;
             const float maxStep = 60f;
@@ -189,6 +194,30 @@ namespace CFESP
             _fracY -= iy;
             Move(ix, iy);
             AimTicks++;
+
+            // Combined recoil + aim assist: while the aim key and fire are both held with recoil
+            // Light, pull the mouse down a little extra on top of the light spray compensation so
+            // the spray stays on the target.
+            if (combat)
+            {
+                int now = Environment.TickCount;
+                double dt = _lastCombatTick == 0 ? 0.016 : (now - _lastCombatTick) / 1000.0;
+                _lastCombatTick = now;
+                if (dt <= 0 || dt > 0.1) dt = 0.016;
+                _combatAcc += 20.0 * dt; // ~20 px/s extra downward counter-pull
+                int cdy = (int)Math.Floor(_combatAcc);
+                if (cdy > 0)
+                {
+                    _combatAcc -= cdy;
+                    Move(0, cdy);
+                    CombatPullTicks++;
+                }
+            }
+            else
+            {
+                _combatAcc = 0;
+                _lastCombatTick = 0;
+            }
         }
 
         private static void DoLightRecoil()
@@ -221,6 +250,8 @@ namespace CFESP
             ResetAim();
             _recoilAcc = 0;
             _lastRecoilTick = 0;
+            _combatAcc = 0;
+            _lastCombatTick = 0;
         }
     }
 }
