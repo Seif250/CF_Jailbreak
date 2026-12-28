@@ -1,7 +1,38 @@
 # Status and research notes (2026-12-29)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Previous pushed commit: `b87a214` (stale/dead read fixes, local slot detection, animated smoothed skeleton, nearest-target aim).
+Previous pushed commit: `0cb2108` (60 fps rendering, cached GDI+, 20 Hz adaptive reads).
+
+## 2026-12-29 late update 3: true death-flag cleanup + no leftover driver
+
+* **Dead players vanish for real (CharacFX dead flag).** The HP getter of `CPlayerInfo3rd` could
+  still report 100 on a corpse, so `hp <= 0` alone left the box/skeleton on screen after death.
+  The engine now also reads the 1-byte `CharacterFx` dead flag (`charfx_dead=0x760`,
+  `use_dead_flag=1`) every tick for active non-teammate slots and the local player. A slot is
+  alive only when `hp > 0` and the dead flag is 0. Becoming dead clears foot/position state and
+  drops the player from the snapshot immediately; the flag clearing is treated as a respawn and
+  forces a fresh metadata/CharacFX load. HP is still polled (and a >350 ms stale HP still kills
+  the slot). Transition lines `alive slot=N name='...' dead/respawn hp=... deadFlag=...` are
+  written to the log (first 80 per attach) to verify the flag live. `use_dead_flag=0` keeps the
+  old HP-only behaviour.
+* **Leftover kernel driver fixed.** `DriverHost.EnsureLoaded()` returned early when the
+  `RTCore64` device was already openable without setting `_loadedByUs`, and `Unload()` never
+  removed the staged `winapphlp.sys`. So after the first run the `winapphlp` service and file
+  stayed behind even after AppHost exited. Now an already-running `winapphlp` service is
+  adopted and stopped + deleted on exit, and the staged driver file is removed after the
+  service stops. `run.cmd` also cleans a stale `winapphlp` service before launch when no
+  `AppHost.exe` is running; new `cleanup.cmd` (self-elevating) removes a leftover service/file
+  manually.
+* **Server disconnect `[Reason : Disallowed program]`.** Observed after the 01:43–01:47 match
+  (log: in-match at 01:47:14, `inGame=0` at 01:47:19, game exited 01:47:22). The recent render
+  changes do not write game memory and cannot trigger a server-side program check; the likely
+  trigger is XIGNCODE3 detecting the kernel read driver (`RTCore64` / `winapphlp`) or another
+  blacklisted program on the machine. This is the expected risk of a kernel-driver external tool
+  with disposable accounts. The cleanup fix above ensures nothing from the tool stays loaded
+  after exit, which reduces the footprint between sessions (and a reboot clears any current
+  leftover). If kicks persist immediately on reconnect, the driver itself is being flagged and
+  there is no client-side fix short of changing the read backend.
+* Build + `--selftest` pass.
 
 ## 2026-12-29 late update 2: 60 fps render smoothness + lower read load
 

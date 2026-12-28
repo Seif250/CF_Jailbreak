@@ -167,7 +167,15 @@ namespace CFESP
                     if (!StopLegacyService(out stopError)) { LastError = stopError; return false; }
                     if (IsServiceRunning(LegacyService)) { LastError = "could not stop service " + LegacyService; return false; }
                 }
-                if (DeviceOpenable()) return true;
+                if (DeviceOpenable())
+                {
+                    // Our own staged service may still be running from an earlier instance that
+                    // crashed or exited before cleanup. Adopt it so this instance stops, deletes
+                    // the service and removes the file on exit (no driver left behind for the
+                    // anti-cheat to find after the tool closes).
+                    if (IsServiceRunning(ServiceName)) { _loadedByUs = true; _stagedByUs = true; }
+                    return true;
+                }
 
                 byte[] image = LoadDriverImage();
                 if (image == null) { LastError = "driver image missing (embedded resource AppDrv / drv.sys)"; return false; }
@@ -249,7 +257,9 @@ namespace CFESP
                 if (_loadedByUs)
                 {
                     CleanupOurService();
+                    DeleteStagedFile();
                     _loadedByUs = false;
+                    _stagedByUs = false;
                 }
                 RestoreLegacyService();
             }
@@ -410,12 +420,19 @@ namespace CFESP
         private static void DeleteStagedFile()
         {
             _stagedByUs = false;
-            try
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", DriverFileName);
+            // The kernel can keep the image section alive for a few ms after the service stops.
+            for (int i = 0; i < 15; i++)
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "drivers", DriverFileName);
-                if (File.Exists(path)) File.Delete(path);
+                try
+                {
+                    if (!File.Exists(path)) return;
+                    File.Delete(path);
+                    if (!File.Exists(path)) return;
+                }
+                catch { }
+                Thread.Sleep(100);
             }
-            catch { }
         }
     }
 }

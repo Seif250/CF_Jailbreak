@@ -33,6 +33,15 @@ if errorlevel 1 (
   exit /b 0
 )
 
+rem Clean a stale helper driver left by a previous crashed/killed run (only when no AppHost is
+rem running, so an active session is never disturbed). Keep the staged file: AppHost loads it and
+rem removes it on exit.
+tasklist /FI "IMAGENAME eq AppHost.exe" 2>nul | find /I "AppHost.exe" >nul
+if errorlevel 1 (
+  sc stop winapphlp >nul 2>&1
+  sc delete winapphlp >nul 2>&1
+)
+
 rem Stage the signed driver image once under a neutral name (DriverHost skips the write when the
 rem staged copy already matches, which also keeps AV behavioural blocking out of the way).
 if not exist "%SystemRoot%\System32\drivers\winapphlp.sys" if exist "%ROOT%driver\drv.sys" copy /y "%ROOT%driver\drv.sys" "%SystemRoot%\System32\drivers\winapphlp.sys" >nul

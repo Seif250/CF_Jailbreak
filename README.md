@@ -62,7 +62,7 @@ Project layout:
 
 ```
 CrossfireESP\
-  build.cmd, run.cmd, app.manifest, README.md, STATUS.md
+  build.cmd, run.cmd, cleanup.cmd, app.manifest, README.md, STATUS.md
   driver\drv.sys            (local only, embedded at build time)
   src\
     Program.cs              entry point, args, single-instance mutex, elevation relaunch, picker flow
@@ -89,7 +89,8 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 
 | Command | What it does |
 |---|---|
-| `run.cmd` | One-click launcher: builds `AppHost.exe` on first use, elevates once via UAC, stages the driver file under its neutral name if needed and starts `AppHost.exe`. Before **Done**, close MSI Afterburner and RivaTuner Statistics Server (RTSS) completely from the notification area/tray: they keep the `RTCore64` device busy and RTSS is hooked into the game. The tool never closes them for you (that crashed the game once); the picker shows a warning and returns until they are gone. |
+| `run.cmd` | One-click launcher: builds `AppHost.exe` on first use, elevates once via UAC, stops/deletes a stale `winapphlp` helper service if no `AppHost.exe` is running, stages the driver file under its neutral name if needed and starts `AppHost.exe`. On exit the helper service and file are removed again. Before **Done**, close MSI Afterburner and RivaTuner Statistics Server (RTSS) completely from the notification area/tray: they keep the `RTCore64` device busy and RTSS is hooked into the game. The tool never closes them for you (that crashed the game once); the picker shows a warning and returns until they are gone. |
+| `cleanup.cmd` | Self-elevating one-click cleanup: stops/deletes the `winapphlp` service and deletes `winapphlp.sys` if an interrupted run left them behind. Close `AppHost.exe` first. |
 | `dist\AppHost.exe` | Same, self-elevates via UAC if started non-elevated. If the staged driver file is absent, the app writes it itself; some AV products block loading a driver written by the same process (`StartService error 225`), in which case use `run.cmd` or copy `driver\drv.sys` to `%SystemRoot%\System32\drivers\winapphlp.sys` elevated once. |
 | Picker → **Done** | Dark themed picker with **Visuals**, **Aimbot** and **Colors** tabs (toggle switches, sliders, box-style/target selectors, colour swatches, key-capture dialog). Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
 | Picker → **Exit** | Quits without touching the driver. |
@@ -503,6 +504,8 @@ Still unverified and to be checked in the first live test with a disposable acco
 | "global scan failed" | Open the log: it lists string hits, LEA xrefs and candidates with scores. If the idiom is intact but validation fails, structure offsets probably changed — supply RVAs or fix `[offsets]`. |
 | Globals resolved, but "in menu" forever in a match | `in_game` / `local_id` offsets drifted, or local player slot lookup failed (check `players` count in the log/status). |
 | Boxes offset or missing while some appear | `entity_slots`, `player_*`, `obj_*`, or bone pointer offsets drifted; try `use_dead_flag=0`. |
+| Skeleton/box still visible after a player dies | The engine now combines HP with the 1-byte `CharacFX` dead flag (`charfx_dead=0x760`, `use_dead_flag=1`) every tick; check the log for `alive slot=N ... dead hp=... deadFlag=1` lines. If no `dead` line appears when an enemy dies, `charfx_dead` is wrong for this build (try `use_dead_flag=0` to confirm HP-only). |
+| Server disconnect `[Reason : Disallowed program]` | XIGNCODE3/server-side program check. The render/aim changes only read game memory and do not write; the likely triggers are the kernel read driver (`RTCore64` / `winapphlp`) or another blacklisted process on the machine (debuggers, Cheat Engine/System Informer, etc.). The tool now removes its service/file on every normal exit; if a previous run was interrupted run `cleanup.cmd` (or reboot) so nothing stays loaded while you play without the tool. Kicks/bans remain possible on this approach — use disposable accounts. |
 | Overlay invisible | Use windowed/borderless mode; make sure the game window is the foreground window; check `Game window: hwnd=…` in the log. |
 | Aimbot does not move the mouse | Check `aim_enabled=1`, the aim key is actually held, the game window is foreground and in a match, and the target is inside the FOV circle. If the game ignores `SendInput` or sensitivity is extreme, raise/lower `aim_smooth` or test in borderless mode. |
 | FOV circle missing | Enable `draw_fov=1` in the Aimbot tab; it is drawn only while in a match (or in `--demo`). |

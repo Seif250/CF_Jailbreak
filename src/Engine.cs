@@ -91,6 +91,7 @@ namespace CFESP
         private int _localIdxHint = -1;
         private int _localTeamHint = 0;
         private long _tickCounter;
+        private int _deadLogs;
         private bool _wasInGame;
         private long _pagesThisTick;
         private long _readsLogTick;
@@ -1469,6 +1470,8 @@ namespace CFESP
             public bool MetaLoaded;
             public string Name = "";
             public int Hp;
+            public bool DeadFlag;      // raw CharacFX dead flag (use_dead_flag / charfx_dead)
+            public bool Alive;         // effective alive state: Hp > 0 and not dead-flagged
             public int TeamRaw;
             public int Armor;
             public long MetaTick;
@@ -1725,12 +1728,14 @@ namespace CFESP
                 sc.Name = ""; sc.Hp = 0; sc.TeamRaw = 0; sc.Armor = 0; sc.MetaTick = 0;
                 sc.HpTick = 0; sc.PosTick = 0; sc.HpFail = 0; sc.PosFail = 0;
                 sc.PosTrack = false; sc.FootReadOk = false; sc.HasFoot = false; sc.Poison = false;
+                sc.DeadFlag = false; sc.Alive = false;
                 sc.Foot = new Vec3(0, 0, 0); sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
                 sc.PosRaw0 = sc.PosRaw1 = sc.PosRaw2 = 0;
             }
             _metaCursor = 0;
             _localIdxHint = -1;
             _localTeamHint = 0;
+            _deadLogs = 0;
             _slotPtrs[0] = 0;
         }
 
@@ -1744,6 +1749,7 @@ namespace CFESP
                 sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false;
                 sc.Name = ""; sc.Hp = 0; sc.TeamRaw = 0; sc.Armor = 0;
                 sc.HpTick = 0; sc.PosTick = 0; sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
+                sc.DeadFlag = false; sc.Alive = false;
                 return;
             }
             if (ptr != sc.Ptr)
@@ -1751,9 +1757,11 @@ namespace CFESP
                 sc.Ptr = ptr; sc.MetaLoaded = false; sc.LayoutOk = false; sc.Name = ""; sc.Hp = 0;
                 sc.TeamRaw = 0; sc.Armor = 0; sc.Chr = 0; sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false;
                 sc.HpTick = 0; sc.PosTick = 0; sc.Vel = new Vec3(0, 0, 0); sc.Phase = 0f;
+                sc.DeadFlag = false; sc.Alive = false;
                 firstSight = true;
             }
-            if (firstSight || !sc.MetaLoaded)
+            bool reload = firstSight || !sc.MetaLoaded;
+            if (reload)
             {
                 if (!ReadTick(ptr, _vt8, 0, 8)) return;
                 sc.Vt = BitConverter.ToUInt64(_vt8, 0);
@@ -1761,7 +1769,7 @@ namespace CFESP
                 sc.LayoutOk = sc.Layout.Valid;
                 if (!sc.LayoutOk) return;
             }
-            bool wantName = firstSight || sc.Name.Length == 0;
+            bool wantName = reload || sc.Name.Length == 0;
             int got = ReadObjPages(ptr, sc.Layout, wantName);
             if (got <= 0) return;
             SlotLayout L = sc.Layout;
@@ -1777,10 +1785,16 @@ namespace CFESP
             sc.MetaLoaded = true;
             sc.MetaTick = now;
             if (L.HpOff >= 0) sc.HpTick = now;
-            if (sc.Hp > 0 && IsUserPointer(sc.Chr))
+            if (reload)
+            {
+                // Fresh load (or post-respawn reload): start from the HP state; the dead flag is
+                // read on the next live poll and can immediately flip the slot to dead.
+                sc.Alive = sc.Hp > 0 && !(_off.UseDeadFlag && sc.DeadFlag);
+            }
+            if (sc.Alive && IsUserPointer(sc.Chr))
             {
                 sc.PosTrack = true;
-                if (firstSight) { sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false; sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0; }
+                if (reload) { sc.HasFoot = false; sc.Poison = false; sc.FootReadOk = false; sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0; }
             }
         }
 
@@ -1854,8 +1868,17 @@ namespace CFESP
             }
         }
 
-        // Reads only the 4-byte HP field (1 page) every snapshot so dead players disappear
-        // immediately from both ESP and aimbot, and health bars stay accurate.
+        private static void ClearSlotFoot(SlotCache sc)
+        {
+            sc.PosTrack = false;
+            sc.HasFoot = false;
+            sc.FootReadOk = false;
+            sc.Vel = new Vec3(0, 0, 0);
+            sc.PosTick = 0;
+        }
+
+        // Reads only the 4-byte HP field (1 page) every snapshot. The alive/dead transition is
+        // applied centrally in ApplySlotAliveState (HP <= 0 or CharacFX dead flag set).
         private void ReadSlotHp(SlotCache sc)
         {
             if (sc.Layout.HpOff < 0) return;
@@ -1866,33 +1889,46 @@ namespace CFESP
             }
             int hp = BitConverter.ToInt32(_hpBuf, 0);
             if (hp < 0) hp = 0;
-            bool wasAlive = sc.Hp > 0;
             sc.Hp = hp;
             sc.HpTick = Environment.TickCount;
             sc.HpFail = 0;
-            if (hp <= 0)
+        }
+
+        // Reads the 1-byte CharacterFx death flag (offset 0x760 by default). This is the reliable
+        // death signal: the player-info HP getter can still report > 0 on a corpse, which used to
+        // leave the skeleton/box on screen after death.
+        private void ReadSlotDead(SlotCache sc)
+        {
+            if (!_off.UseDeadFlag || _off.CharFxDead == 0) { sc.DeadFlag = false; return; }
+            if (!IsUserPointer(sc.Chr)) return;
+            if (!ReadTick(sc.Chr + (ulong)_off.CharFxDead, _hpBuf, 0, 1)) return; // keep last flag
+            sc.DeadFlag = _hpBuf[0] != 0;
+        }
+
+        // Applies the effective alive state. Becoming dead clears the cached foot/position so the
+        // slot is dropped from the snapshot; becoming alive again is a respawn and forces a fresh
+        // metadata/CharacFX load on the next tick.
+        private void ApplySlotAliveState(SlotCache sc, bool alive)
+        {
+            bool wasAlive = sc.Alive;
+            if (alive == wasAlive)
             {
-                // Keep Poison so a dead local player can still be identified for team colours/spectating.
-                sc.PosTrack = false;
-                sc.HasFoot = false;
-                sc.FootReadOk = false;
-                sc.Vel = new Vec3(0, 0, 0);
-                sc.PosTick = 0;
+                if (!alive) ClearSlotFoot(sc);
+                return;
             }
-            else if (!wasAlive)
+            sc.Alive = alive;
+            if (!alive)
             {
-                // Respawned: CharacFX pointer and metadata may be new, force a fresh load next tick.
-                sc.MetaLoaded = false;
-                sc.MetaTick = 0;
-                sc.Chr = 0;
-                sc.HasFoot = false;
-                sc.Poison = false;
-                sc.PosTrack = false;
-                sc.FootReadOk = false;
-                sc.Vel = new Vec3(0, 0, 0);
-                sc.PosTick = 0;
-                sc.Phase = 0f;
+                ClearSlotFoot(sc);
+                return;
             }
+            sc.MetaLoaded = false;
+            sc.MetaTick = 0;
+            sc.HpTick = 0;
+            sc.Chr = 0;
+            sc.Poison = false;
+            sc.DeadFlag = false;
+            ClearSlotFoot(sc);
         }
 
         private Snapshot BuildSnapshot()
@@ -2010,18 +2046,30 @@ namespace CFESP
             //     high-index slot can show stale HP (dead player still drawn) or a frozen position.
             _tickCounter++;
             bool pollDead = (_tickCounter & 3) == 0;
+            bool useDeadFlag = _off.UseDeadFlag && _off.CharFxDead != 0;
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || !IsUserPointer(sc.Ptr)) continue;
-                if (sc.Hp <= 0 && !pollDead) continue;
+                if (!sc.Alive && sc.Hp <= 0 && !pollDead) continue;
                 ReadSlotHp(sc);
                 // If HP could not be read for >350 ms, treat the player as dead so a stale HP
                 // value can never keep a corpse/skeleton on screen.
-                if (sc.Hp > 0 && sc.HpTick != 0 && unchecked(now - sc.HpTick) > 350)
+                if (sc.Hp > 0 && sc.HpTick != 0 && unchecked(now - sc.HpTick) > 350) sc.Hp = 0;
+                // Death flag: poll every active non-teammate plus the local player (the getter HP
+                // can stay > 0 on a dead player; the CharacFX flag flips immediately on death).
+                bool skipTeammate = _localTeamHint > 0 && _localIdxHint >= 0 && i != _localIdxHint
+                    && !sc.Poison && sc.TeamRaw + 1 == _localTeamHint;
+                if (useDeadFlag && !skipTeammate && sc.Hp > 0 && IsUserPointer(sc.Chr)) ReadSlotDead(sc);
+                bool aliveNow = sc.Hp > 0 && !(useDeadFlag && sc.DeadFlag);
+                bool wasAlive = sc.Alive;
+                int dbgHp = sc.Hp; bool dbgFlag = sc.DeadFlag; string dbgName = sc.Name;
+                ApplySlotAliveState(sc, aliveNow);
+                if (wasAlive != sc.Alive && _deadLogs < 80)
                 {
-                    sc.Hp = 0; sc.HasFoot = false; sc.PosTrack = false;
-                    sc.Vel = new Vec3(0, 0, 0); sc.PosTick = 0;
+                    _deadLogs++;
+                    Log.Info("alive slot=" + i + " name='" + dbgName + "' " + (sc.Alive ? "respawn" : "dead")
+                        + " hp=" + dbgHp + " deadFlag=" + (dbgFlag ? 1 : 0));
                 }
             }
 
@@ -2031,7 +2079,7 @@ namespace CFESP
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
-                if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || sc.Hp <= 0 || !IsUserPointer(sc.Chr) || !sc.PosTrack) continue;
+                if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || !sc.Alive || !IsUserPointer(sc.Chr) || !sc.PosTrack) continue;
                 if (_localTeamHint > 0 && _localIdxHint >= 0 && i != _localIdxHint && !sc.Poison
                     && sc.TeamRaw + 1 == _localTeamHint) continue;
                 ReadSlotPos(sc);
@@ -2046,7 +2094,7 @@ namespace CFESP
                 SlotCache sc = _slots[i];
                 if (sc == null || sc.Ptr == 0) continue;
                 if (!sc.MetaLoaded || !sc.LayoutOk) continue;
-                if (sc.Hp > 0 && IsUserPointer(sc.Chr))
+                if (sc.Alive && IsUserPointer(sc.Chr))
                 {
                     activeCount++;
                     if (sc.HasFoot) withFoot++;
@@ -2082,7 +2130,7 @@ namespace CFESP
                     SlotCache sc = _slots[i];
                     if (sc == null) { sc = new SlotCache(); sc.Index = i; _slots[i] = sc; }
                     if (sc.Ptr != p || !sc.MetaLoaded) LoadSlotMeta(sc, p, now, true);
-                    if (sc.MetaLoaded && sc.LayoutOk && sc.Hp > 0 && IsUserPointer(sc.Chr) && sc.PosTrack)
+                    if (sc.MetaLoaded && sc.LayoutOk && sc.Alive && IsUserPointer(sc.Chr) && sc.PosTrack)
                         ReadSlotPos(sc);
                 }
                 activeCount = 0; withFoot = 0; entityCount = 0; poisonCount = 0; poisonLocal = null;
@@ -2092,7 +2140,7 @@ namespace CFESP
                     SlotCache sc = _slots[i];
                     if (sc == null || sc.Ptr == 0) continue;
                     if (!sc.MetaLoaded || !sc.LayoutOk) continue;
-                    if (sc.Hp > 0 && IsUserPointer(sc.Chr))
+                    if (sc.Alive && IsUserPointer(sc.Chr))
                     {
                         activeCount++;
                         if (sc.HasFoot) withFoot++;
@@ -2123,7 +2171,7 @@ namespace CFESP
             {
                 SlotCache sc = _slots[shellLid];
                 if (sc != null && sc.Ptr != 0 && sc.MetaLoaded && sc.LayoutOk && IsUserPointer(sc.Chr)
-                    && (sc.Hp > 0 || sc.Poison || sc.HasFoot))
+                    && (sc.Alive || sc.Poison || sc.HasFoot || sc.Hp <= 0 || (_off.UseDeadFlag && sc.DeadFlag)))
                     shellSlot = sc;
             }
             // A slot position is "near the camera" when it sits under the local eye like a real
@@ -2136,7 +2184,7 @@ namespace CFESP
                 for (int i = 0; i < nSlots; i++)
                 {
                     SlotCache sc = _slots[i];
-                    if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !sc.HasFoot) continue;
+                    if (sc == null || !sc.MetaLoaded || !sc.Alive || !sc.HasFoot) continue;
                     float h = HorizDist(sc.Foot, eye);
                     float above = eye.Y - sc.Foot.Y;
                     if (h > _off.LocalMaxHoriz || above < _off.LocalMinAbove || above > _off.LocalMaxAbove) continue;
@@ -2150,7 +2198,7 @@ namespace CFESP
                 // Prefer LocalId when its slot either has the first-person sentinel or sits near
                 // the camera eye; otherwise use the camera-nearest active player for identity.
                 bool near = nearEye == shellSlot;
-                if (shellSlot.Poison || near || !hasEye || shellSlot.Hp <= 0)
+                if (shellSlot.Poison || near || !hasEye || !shellSlot.Alive)
                 {
                     local = shellSlot; localBy = 3;
                 }
@@ -2172,7 +2220,7 @@ namespace CFESP
                 s.LocalValid = true;
                 s.LocalId = local.Index;
                 s.LocalTeam = local.TeamRaw + 1;
-                s.LocalAlive = local.Hp > 0;
+                s.LocalAlive = local.Alive;
                 if (localHasFoot) s.LocalAbs = local.Foot;
                 else if (hasEye) s.LocalAbs = new Vec3(eye.X, eye.Y - _off.EyeHeight, eye.Z);
                 else s.LocalAbs = new Vec3(float.NaN, float.NaN, float.NaN);
@@ -2229,7 +2277,8 @@ namespace CFESP
                         Vec3 head = new Vec3(sc.Foot.X, sc.Foot.Y + _off.HeadHeight, sc.Foot.Z);
                         if (W2S.Project(head, s.View, s.Proj, s.Vp, out px, out py, out pz)) sh = "(" + F(px) + "," + F(py) + "," + F(pz) + ")";
                     }
-                    Log.Info("diag p[" + i + "] vt=0x" + sc.Vt.ToString("X") + " name='" + sc.Name + "' hp=" + sc.Hp + " teamRaw=" + sc.TeamRaw
+                    Log.Info("diag p[" + i + "] vt=0x" + sc.Vt.ToString("X") + " name='" + sc.Name + "' hp=" + sc.Hp
+                        + " alive=" + (sc.Alive ? 1 : 0) + " deadFlag=" + (sc.DeadFlag ? 1 : 0) + " teamRaw=" + sc.TeamRaw
                         + " armor=" + sc.Armor + " chr=0x" + sc.Chr.ToString("X") + " state=" + (sc.Poison ? "poison" : (sc.HasFoot ? "ok" : "bad"))
                         + " posraw=" + sc.PosRaw0.ToString("X8") + sc.PosRaw1.ToString("X8") + sc.PosRaw2.ToString("X8")
                         + " pos=" + pos + " dC0..3=" + dc + " sFoot=" + sf + " sHead=" + sh);
@@ -2242,7 +2291,7 @@ namespace CFESP
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
-                if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !IsUserPointer(sc.Chr)) continue;
+                if (sc == null || !sc.MetaLoaded || !sc.Alive || !IsUserPointer(sc.Chr)) continue;
                 if (sc.HpTick == 0 || unchecked(now - sc.HpTick) > 350) continue; // no fresh HP = never draw
                 if (sc == local) continue;
                 if (!sc.HasFoot) continue;
