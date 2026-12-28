@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace CFESP
@@ -148,11 +149,22 @@ namespace CFESP
                 if (!IsElevated()) { LastError = "administrator rights required"; return false; }
 
                 // The 2024 RTCore64 (MSI Afterburner) claims the same device name and is hardened,
-                // so stop it first; it is restarted on shutdown. Other (old) drivers already owning
-                // the device are simply used as-is.
+                // so it has to be stopped before the old image can be loaded. It is restarted on
+                // shutdown. Other (old) drivers already owning the device are simply used as-is.
+                // NEVER kill MSI Afterburner / RTSS: RTSS injects its OSD hook into CrossFire, so
+                // terminating it while the game is running crashes the game (observed 2026-12-28:
+                // C0000005 in crossfire.exe right when DriverHost killed the processes). If they are
+                // running, wait until the user closes them; the reader loop retries automatically.
                 if (IsServiceRunning(LegacyService))
                 {
-                    StopLegacyService();
+                    string conflict = ConflictingProcesses();
+                    if (conflict.Length > 0)
+                    {
+                        LastError = "close " + conflict + " first (it is using RTCore64; the tool will not kill it)";
+                        return false;
+                    }
+                    string stopError;
+                    if (!StopLegacyService(out stopError)) { LastError = stopError; return false; }
                     if (IsServiceRunning(LegacyService)) { LastError = "could not stop service " + LegacyService; return false; }
                 }
                 if (DeviceOpenable()) return true;
@@ -279,30 +291,42 @@ namespace CFESP
             return null;
         }
 
-        private static void StopLegacyService()
+        /// <summary>Names of running processes that hold the RTCore64 device (empty when none).</summary>
+        public static string ConflictingProcesses()
         {
-            // Stopping the MSI service only fails while Afterburner / RTSS hold the device open;
-            // end them only in that case and only while we need the device name.
-            bool stopped = StopService(LegacyService, 2000);
-            if (!stopped)
+            string[] procs = { "MSIAfterburner", "RTSS", "RTSSHooksLoader64", "RTSSHooksLoader" };
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < procs.Length; i++)
             {
-                string[] procs = { "MSIAfterburner", "RTSS", "RTSSHooksLoader64", "RTSSHooksLoader" };
-                for (int i = 0; i < procs.Length; i++)
+                try
                 {
-                    try
+                    Process[] ps = Process.GetProcessesByName(procs[i]);
+                    for (int j = 0; j < ps.Length; j++)
                     {
-                        Process[] ps = Process.GetProcessesByName(procs[i]);
-                        for (int j = 0; j < ps.Length; j++)
-                        {
-                            try { ps[j].Kill(); } catch { }
-                        }
+                        try { ps[j].Dispose(); } catch { }
                     }
-                    catch { }
+                    if (ps.Length > 0)
+                    {
+                        if (sb.Length > 0) sb.Append(", ");
+                        sb.Append(procs[i]);
+                    }
                 }
-                Thread.Sleep(400);
-                stopped = StopService(LegacyService, 5000);
+                catch { }
             }
-            if (stopped) _legacyStopped = true;
+            return sb.ToString();
+        }
+
+        private static bool StopLegacyService(out string error)
+        {
+            // Only a graceful service stop; never terminate Afterburner / RTSS processes.
+            error = "";
+            if (StopService(LegacyService, 2000))
+            {
+                _legacyStopped = true;
+                return true;
+            }
+            error = "could not stop service " + LegacyService + " (close MSI Afterburner / RTSS and retry)";
+            return false;
         }
 
         private static void RestoreLegacyService()

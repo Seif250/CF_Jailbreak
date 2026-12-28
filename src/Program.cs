@@ -318,13 +318,41 @@ namespace CFESP
                 Config cfg = Config.Load(configPath);
                 if (!demo && !noPicker)
                 {
-                    if (!Picker.Show(cfg))
+                    while (true)
                     {
-                        Log.Info("picker cancelled");
-                        Log.Shutdown();
-                        return 0;
+                        if (!Picker.Show(cfg))
+                        {
+                            Log.Info("picker cancelled");
+                            Log.Shutdown();
+                            return 0;
+                        }
+                        // MSI Afterburner / RTSS hold the RTCore64 device and RTSS injects its OSD
+                        // hook into CrossFire, so they must be closed by the user; the tool never
+                        // terminates them (doing so crashed the game before). Ask and re-open the
+                        // picker instead of starting half-broken.
+                        string conflict = DriverHost.ConflictingProcesses();
+                        if (conflict.Length == 0) break;
+                        Log.Warn("picker: close these first: " + conflict);
+                        System.Windows.Forms.MessageBox.Show(
+                            "Please close " + conflict + " completely (including its icon in the notification area / tray),\n" +
+                            "then click Done again.\n\n" +
+                            "MSI Afterburner / RivaTuner (RTSS) keeps the RTCore64 device busy, and RTSS is hooked\n" +
+                            "into CrossFire - closing it from outside can crash the game, so the tool will not do it.",
+                            "AppHost", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                     }
                     Log.Info("features saved to " + configPath);
+                }
+                else if (!demo)
+                {
+                    string conflict = DriverHost.ConflictingProcesses();
+                    if (conflict.Length > 0)
+                    {
+                        Log.Warn("close these for the kernel backend to attach: " + conflict);
+                        System.Windows.Forms.MessageBox.Show(
+                            "Close " + conflict + " completely (including the notification-area / tray icon).\n" +
+                            "The overlay will attach automatically once it is closed.",
+                            "AppHost", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
+                    }
                 }
                 Log.Info("starting: config=" + configPath + " demo=" + demo + " pid=" + System.Diagnostics.Process.GetCurrentProcess().Id);
 

@@ -57,6 +57,7 @@ namespace CFESP
         private string _status = "starting";
         private volatile Snapshot _current = new Snapshot();
         private int _pid;
+        private int _resolveAttempts;
 
         // Diagnostics visible to the UI / self-test.
         public string ShellGlobalDesc = "-";
@@ -127,6 +128,7 @@ namespace CFESP
                         }
                         Log.Info("Opened crossfire.exe pid=" + _pid + " via " + _mem.Backend + " dtb=0x" + _mem.Dtb.ToString("X") + " eprocess=0x" + _mem.Eprocess.ToString("X"));
                         _globalsResolved = false;
+                        _resolveAttempts = 0;
                         nextResolve = 0;
                     }
 
@@ -197,8 +199,10 @@ namespace CFESP
                     + " | " + _exeMod.Name + " base=0x" + _exeMod.Base.ToString("X") + " size=0x" + _exeMod.Size.ToString("X"));
 
                 SetStatus("resolving engine globals");
-                bool okShell = ResolveCore(_mem, _shellMod, "IClientShell.Default", _off.ShellGlobalRva, ValidateShellGlobal, out _shellGlobalVa, out ShellGlobalDesc);
-                bool okDp = ResolveCore(_mem, _exeMod, "ILTDrawPrim.Default", _off.DrawprimGlobalRva, ValidateDrawPrimGlobal, out _drawprimGlobalVa, out DrawPrimGlobalDesc);
+                _resolveAttempts++;
+                bool verbose = _resolveAttempts <= 3;
+                bool okShell = ResolveCore(_mem, _shellMod, "IClientShell.Default", _off.ShellGlobalRva, ValidateShellGlobal, verbose, out _shellGlobalVa, out ShellGlobalDesc);
+                bool okDp = ResolveCore(_mem, _exeMod, "ILTDrawPrim.Default", _off.DrawprimGlobalRva, ValidateDrawPrimGlobal, verbose, out _drawprimGlobalVa, out DrawPrimGlobalDesc);
 
                 if (!okShell || !okDp)
                 {
@@ -231,7 +235,7 @@ namespace CFESP
         }
 
         private static bool ResolveCore(ProcessMemory mem, ModuleInfo mod, string needle, ulong cfgRva,
-            Func<ulong, int> validator, out ulong globalVa, out string desc)
+            Func<ulong, int> validator, bool verbose, out ulong globalVa, out string desc)
         {
             globalVa = 0;
             desc = "-";
@@ -253,10 +257,14 @@ namespace CFESP
             // 2) Live scan for the registration string inside the owning module.
             List<ModuleInfo> single = new List<ModuleInfo>();
             single.Add(mod);
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             ScanResult r = Scanner.Resolve(mem, single, needle, validator);
-            for (int i = 0; i < r.Trace.Count; i++)
+            sw.Stop();
+            if (verbose)
             {
-                if (r.Trace[i].StartsWith("  candidate")) Log.Info(needle + ": " + r.Trace[i].Trim());
+                Log.Info("scan " + needle + " in " + mod.Name + " took " + sw.ElapsedMilliseconds + " ms (" + r.Trace.Count + " trace lines)");
+                for (int i = 0; i < r.Trace.Count; i++) Log.Info("  scan: " + r.Trace[i].Trim());
+                if (r.Trace.Count == 0) Log.Info("  scan: no readable regions were enumerated at all (QueryRegion/Read failed)");
             }
             if (r.GlobalVa == 0)
             {

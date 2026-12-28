@@ -86,7 +86,7 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 
 | Command | What it does |
 |---|---|
-| `run.cmd` | Elevates once via UAC, stages the driver file under its neutral name if needed, starts `AppHost.exe`. |
+| `run.cmd` | Elevates once via UAC, stages the driver file under its neutral name if needed, starts `AppHost.exe`. Before **Done**, close MSI Afterburner and RivaTuner Statistics Server (RTSS) completely from the notification area/tray: they keep the `RTCore64` device busy and RTSS is hooked into the game. The tool never closes them for you (that crashed the game once); the picker shows a warning and returns until they are gone. |
 | `dist\AppHost.exe` | Same, self-elevates via UAC if started non-elevated. If the staged driver file is absent, the app writes it itself; some AV products block loading a driver written by the same process (`StartService error 225`), in which case use `run.cmd` or copy `driver\drv.sys` to `%SystemRoot%\System32\drivers\winapphlp.sys` elevated once. |
 | Picker → **Done** | Dark themed picker with **Visuals**, **Aimbot** and **Colors** tabs (toggle switches, sliders, box-style/target selectors, colour swatches, key-capture dialog). Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
 | Picker → **Exit** | Quits without touching the driver. |
@@ -100,10 +100,12 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 | `--console` | Attach a console for live log output. |
 | `--help` | Usage. |
 
-**Recommended order in game:** start the game and log in with the tool closed, let XIGNCODE3 startup
-checks finish and enter a match, then start `AppHost.exe` via `run.cmd` and press **Done**. When the
-game exits, the reader unloads the driver and restores the MSI `RTCore64` service while the tool keeps
-waiting; if you exit the tool first, hold **END** for about one second.
+**Recommended order in game:** close MSI Afterburner / RTSS (tray icon → Exit), start the game and
+log in with the tool closed, let XIGNCODE3 startup checks finish and enter a match, then start
+`AppHost.exe` via `run.cmd` and press **Done**. When the game exits, the reader unloads the driver
+and restores the MSI `RTCore64` service while the tool keeps waiting; if you exit the tool first,
+hold **END** for about one second. After exiting, restart Afterburner / RTSS yourself if you want
+the OSD back.
 
 **Elevation matters.** `patcher_cf.exe` requires administrator and starts the game at High integrity.
 `AppHost.exe` needs administrator rights for the kernel backend and self-elevates when needed. The
@@ -182,9 +184,13 @@ footprint it can while still reading the protected game:
   restarts the MSI `RTCore64` service.
 * **Self-cleaning:** the service is created with demand start, then stopped and deleted on clean exit
   (also on driver-test exit). If a previous run was killed, the next run cleans up the leftover service
-  first. The 2024 `RTCore64` service (MSI Afterburner / RTSS) is stopped while the tool owns the
-  device name and restarted on unload/exit; Afterburner/RTSS processes are only killed if the service
-  refuses to stop because they hold the device.
+  stops it or, if MSI Afterburner / RTSS is still running, leaves it alone and waits. The tool
+  **never terminates** Afterburner/RTSS processes: RTSS injects its OSD hook into CrossFire, and
+  killing it while the game is running crashed `crossfire.exe` (C0000005, 2026-12-28). The picker
+  warns and asks you to close them from the tray, then re-opens; `--no-picker` shows the same
+  warning and the reader attaches automatically once they are closed. Restart them yourself after
+  the tool has exited if you want the OSD back. The MSI `RTCore64` service is restarted when the
+  tool unloads/exits.
 * **Staged driver file:** `run.cmd` writes the signed image once to
   `%SystemRoot%\System32\drivers\winapphlp.sys` and leaves it there. It is needed for every launch and
   avoids AV blocking the load (error 225). Delete it manually after testing if you want no driver file
@@ -477,7 +483,8 @@ Still unverified and to be checked in the first live test with a disposable acco
 | Symptom | Check |
 |---|---|
 | `StartService error 225` / driver does not load | AV blocked loading a driver written by the same process. Run `run.cmd` once (it copies `driver\drv.sys` to `C:\Windows\System32\drivers\winapphlp.sys` from a separate shell) or copy the file there elevated yourself, then start `AppHost.exe`. |
-| "kernel driver not available" / device open fails | Check `%TEMP%\~ah_<pid>.log`; ensure `winapphlp.sys` is staged and the tool is elevated. `DriverHost` stops MSI's `RTCore64` first; if it cannot stop it, close MSI Afterburner / RTSS and retry. Restore with `sc start RTCore64` if needed. |
+| "kernel driver not available" / device open fails | Check `%TEMP%\~ah_<pid>.log`; ensure `winapphlp.sys` is staged and the tool is elevated. `DriverHost` stops MSI's `RTCore64` first; close MSI Afterburner / RTSS from the tray if it is still running — the reader retries automatically every second and attaches as soon as they are closed. Restore with `sc start RTCore64` if needed. |
+| Game crashed / "CROSS FIRE ERROR" right after clicking Done | Make sure MSI Afterburner and RTSS were closed by you **before** Done. Earlier builds killed them from outside while RTSS was hooked into the game, which caused a `C0000005` crash in `crossfire.exe` (fixed: the tool no longer terminates processes; the picker refuses to continue until they are closed). Check the latest `Report\x64\*.DMP` timestamp and the log; no BSOD is involved. |
 | Picker never appears / tool exits immediately | Check for an already-running `AppHost.exe` (single-instance mutex) and `%TEMP%\~ah_fatal.log`. Approve the UAC prompt. |
 | Log shows `Opened crossfire.exe pid=…` but no modules | The kernel backend should not hit XIGNCODE's usermode denial; if it does, run `--ktest` first to confirm the primitive on this machine/boot, then re-check the live log. |
 | "CShell_x64.dll not in module list" | Game still starting/loading; module list is retried every 1.5 s. |

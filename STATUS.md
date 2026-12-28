@@ -1,8 +1,59 @@
-# Status and research notes (2026-12-27)
+# Status and research notes (2026-12-28)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Latest pushed commit before this update: `7cda10c` (2026-12-26); all kernel backend, stealth and
-picker work below is newer and was committed on 2026-12-27.
+Latest pushed commit before this update: `68298fd` (2026-12-27, dark picker / FOV circle / aimbot / recoil).
+
+## 2026-12-28 incident: first live attach → game crashed when RTSS was killed
+
+First live attempt (09:18): the user launched the game, then `run.cmd` → picker → Done at 09:18:11.
+The game crashed with `CROSS FIRE ERROR` (BugTrap report dialog, "Not Responding" window, Options
+screen, windowed 1366×768). No BSOD, no new minidump (`C:\Windows\Minidump` unchanged).
+
+What the evidence shows:
+
+* Windows booted 09:09:22; scheduled tasks `MSIAfterburner` and `RTSS` started them ~09:10
+  (`mainwnd.dibcache` written 09:10:05 / 09:10:09); RTSS has a CrossFire profile (`Limit=70`,
+  `EnableOSD=1`) and its OSD is visible at the top-left of the user's screenshot.
+* `DriverHost.StopLegacyService` (old code) tried `ControlService(RTCore64, STOP)` for 2 s, failed
+  because Afterburner/RTSS held the device, then **killed** `MSIAfterburner`, `RTSS`,
+  `RTSSHooksLoader*` and stopped the service again.
+* Timeline: Done 09:18:11.406 → ~2 s stop timeout → processes killed ≈09:18:13.5 → service
+  `winapphlp` installed 09:18:14 (event 7045) → driver loaded, `Opened crossfire.exe pid=1240` at
+  09:18:14.094. Game crash dump `Report\x64\[2612][x64][20261228-C0000005][0918-13643-603FE]…DMP`
+  created 09:18:13. So the crash happened exactly when RTSS was terminated, before our driver was
+  even installed/used. Both Afterburner and RTSS were gone afterwards; `RTCore64` was restored when
+  the reader unloaded at 09:18:41 (game pid exited).
+* Killing RTSS while its hook is injected into `crossfire.exe` is the most likely trigger (the
+  game's C0000005). The dump's exception thread is BugTrap's own `dbgcore`/`dbghelp` dump-writer
+  thread (pid/time match), i.e. the original fault is not cleanly captured; no kernel bugcheck.
+
+Fix (this commit):
+
+* `DriverHost` no longer kills anything. If `MSIAfterburner`/`RTSS`/`RTSSHooksLoader*` is running it
+  refuses to touch `RTCore64`, sets a clear `LastError`, and the reader loop retries every ~0.5 s;
+  it attaches automatically once the user closes them. `StopLegacyService` is a graceful
+  `ControlService` only (2 s), with an error message if it fails.
+* Picker: after **Done**, if one of those processes is running, a warning box explains how to close
+  them and the picker re-opens (nothing is started). `--no-picker` shows the warning once and the
+  reader attaches later when they are closed.
+* `Engine` now logs the full scan trace (string hits, LEA xrefs, candidates, elapsed ms) for the
+  first 3 resolve attempts per attach, to diagnose the second finding below.
+
+Second finding from the same log (still open): on attach the scanner reported `no candidate
+found` for both `IClientShell.Default` (`CShell_x64.dll`) and `ILTDrawPrim.Default`
+(`crossfire.exe`). The on-disk modules are Themida-packed (51 MB / 24 MB) while the live modules are
+181 MB / 71 MB, so the strings are not in the on-disk files and static analysis cannot recover
+RVAs. The previous scanner logged only the final "no candidate found" line, not where the chain
+broke; the new trace will show on the next live test whether the game was just in a crashed state
+(pid 1240 was already inside BugTrap) or whether the registration strings / LEA idiom differ in
+this 2026 build. `--selftest`, `--scantest` and `--kscantest` still pass after the changes.
+
+Verification of the fix (2026-12-28 09:25): a dummy process named `RTSS.exe` was started; elevated
+`AppHost.exe --ktest` refused to attach with `kernel device unavailable (close RTSS first (it is
+using RTCore64; the tool will not kill it))`, the dummy RTSS stayed alive, `RTCore64` kept running
+and no `winapphlp` service was created. After closing the dummy, `--ktest` passed again
+(`KTEST PASSED`, exit 0) and `RTCore64` was left RUNNING; `--kscantest` passed earlier with the same
+DriverHost change.
 
 ## Current state
 
@@ -40,14 +91,20 @@ Working and tested on this machine (Windows build 26200, 64-bit CrossFire NA v15
 * No bugcheck since BSOD #5 (20:30:19). Latest minidump remains
   `C:\Windows\Minidump\122726-13234-01.dmp`.
 
-Machine state at the end of the 2026-12-27 test session: `RTCore64` RUNNING, `winapphlp` service
-absent, staged `winapphlp.sys` present (by design), no `AppHost.exe` running, RTSS/Afterburner
-processes are not running (they were stopped to free the device name and have not been restarted).
+Machine state after the 2026-12-28 incident: `RTCore64` RUNNING, `winapphlp` service absent,
+staged `winapphlp.sys` present (by design), no `AppHost.exe` running (pid 1236 closed with END at
+09:24, log ends `stopped`), MSI Afterburner / RTSS processes not running (killed by the old
+`DriverHost` at 09:18; restart them from the Start menu or reboot if the OSD is wanted), newest
+game crash report `Report\x64\[2612][x64][20261228-C0000005][0918-13643-603FE]_-1_-1_-1_-1.DMP`,
+no new kernel minidump (latest still `122726-13234-01.dmp`).
 
 ## Not yet done: live game test (needs disposable account + explicit go-ahead)
 
-The kernel backend has **not** been run against the live game yet. Rules for the test:
+The kernel backend has attached to the live process only once (pid 1240, already crashed/hung in
+BugTrap), so a clean live test is still outstanding. Rules for the test:
 
+* close MSI Afterburner / RTSS from the tray first (the picker now blocks Done until they are
+  closed; never let any tool kill them while CrossFire is running);
 * disposable account only; assume a kick or ban may happen;
 * kernel backend only — never run usermode `--diag`/attach against the live game (it gets the session
   kicked with `Disallowed program` and is blocked with error 5 anyway); `--diag` now refuses to run
@@ -57,6 +114,7 @@ The kernel backend has **not** been run against the live game yet. Rules for the
 
 Suggested test sequence:
 
+0. Close MSI Afterburner and RTSS completely (tray → Exit) and confirm neither process is running.
 1. Launch CrossFire, log in on the disposable account, enter a match (windowed/borderless).
 2. Run `run.cmd` (UAC) → picker → Done.
 3. Check `%TEMP%\~ah_<pid>.log`: expect `Opened crossfire.exe pid=… via kernel dtb=0x… eprocess=0x…`,
