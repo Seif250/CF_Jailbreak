@@ -47,6 +47,12 @@ namespace CFESP
         private ulong _eprocess;
         private ulong _peb;
         public string LastLookupError = "";
+        public bool TraceFind;
+        public readonly StringBuilder LastFindTrace = new StringBuilder();
+        private void TraceLine(string s)
+        {
+            if (TraceFind && LastFindTrace.Length < 6000) LastFindTrace.AppendLine(s);
+        }
 
         public ProcessMemory() { }
         public ProcessMemory(bool kernelMode) { _kernelMode = kernelMode; }
@@ -56,7 +62,9 @@ namespace CFESP
         public string Backend { get { return _kernelMode ? "kernel" : "usermode"; } }
         public ulong Eprocess { get { return _eprocess; } }
         public ulong Dtb { get { return _dtb; } }
+        public ulong Peb { get { return _peb; } }
         public KernelRw Kernel { get { return _kr; } }
+        public long KernelPageReads { get { return _kr != null ? _kr.SlotAcquires : 0L; } }
 
         private bool EnsureKernel()
         {
@@ -157,22 +165,26 @@ namespace CFESP
 
         public bool Read(ulong address, byte[] buffer, int size)
         {
+            return Read(address, buffer, 0, size);
+        }
+
+        public bool Read(ulong address, byte[] buffer, int offset, int size)
+        {
+            if (size <= 0) return true;
+            if (size < 0 || buffer == null || offset < 0 || offset + size > buffer.Length) return false;
             if (_kernelMode)
             {
                 if (_kr == null || _dtb == 0 || address < 0x10000) return false;
-                if (size <= 0) return true;
-                if (buffer == null || buffer.Length < size) return false;
                 LastError = 0;
-                bool kok = _kr.ReadVirtual(_dtb, address, buffer, 0, size);
+                bool kok = _kr.ReadVirtual(_dtb, address, buffer, offset, size);
                 if (!kok) LastError = 299; // ERROR_PARTIAL_COPY
                 return kok;
             }
             if (Handle == IntPtr.Zero || address < 0x10000) return false;
-            if (size <= 0) return true;
-            if (buffer == null || buffer.Length < size) return false;
+            byte[] tmp = new byte[size];
             IntPtr read;
             LastError = 0;
-            bool ok = Native.ReadProcessMemory(Handle, address, buffer, new IntPtr(size), out read);
+            bool ok = Native.ReadProcessMemory(Handle, address, tmp, new IntPtr(size), out read);
             if (!ok)
             {
                 LastError = Marshal.GetLastWin32Error();
@@ -183,12 +195,13 @@ namespace CFESP
                 LastError = 299; // ERROR_PARTIAL_COPY
                 return false;
             }
+            Buffer.BlockCopy(tmp, 0, buffer, offset, size);
             return true;
         }
 
         public bool Read(ulong address, byte[] buffer)
         {
-            return Read(address, buffer, buffer.Length);
+            return Read(address, buffer, 0, buffer.Length);
         }
 
         public bool TryReadU64(ulong address, out ulong value)
@@ -253,6 +266,11 @@ namespace CFESP
             uint p = protect & 0xFF;
             return p == Native.PAGE_EXECUTE || p == Native.PAGE_EXECUTE_READ
                 || p == Native.PAGE_EXECUTE_READWRITE || p == Native.PAGE_EXECUTE_WRITECOPY;
+        }
+
+        public void ClearXlat()
+        {
+            if (_kr != null) _kr.ClearXlat();
         }
 
         public bool QueryRegion(ulong address, out ulong baseAddr, out ulong size, out uint protect, out uint state)
@@ -402,36 +420,17 @@ namespace CFESP
                 }
                 if (peb == 0 || !IsUserRange(peb)) return list;
                 ulong ldr;
-                if (!TryReadU64(peb + 0x18, out ldr) || ldr == 0) return list;
-                ulong head;
-                if (!TryReadU64(ldr + 0x20, out head) || head == 0) return list;
-                ulong cur = head;
-                for (int i = 0; i < 512; i++)
+                if (!TryReadU64Retry(peb + 0x18, out ldr) || ldr == 0) return list;
+                HashSet<ulong> seen = new HashSet<ulong>();
+                // Walk all three loader lists in both directions (Flink and Blink). The previous
+                // single InMemoryOrder/Flink walk broke at the first entry whose next link was zero
+                // or unreadable, which intermittently truncated the list before CShell_x64.dll.
+                ulong[] heads = { ldr + 0x10, ldr + 0x20, ldr + 0x30 };
+                int[] linkOffsets = { 0x00, 0x10, 0x20 };
+                for (int li = 0; li < heads.Length; li++)
                 {
-                    ulong entryBase = cur - 0x10;
-                    ulong dllBase;
-                    byte[] hdr = new byte[0x70];
-                    if (!Read(entryBase, hdr, 0x70)) break;
-                    dllBase = BitConverter.ToUInt64(hdr, 0x30);
-                    uint sizeOfImage = BitConverter.ToUInt32(hdr, 0x40);
-                    ushort fullLen = BitConverter.ToUInt16(hdr, 0x48);
-                    ulong fullBuf = BitConverter.ToUInt64(hdr, 0x50);
-                    ushort baseLen = BitConverter.ToUInt16(hdr, 0x58);
-                    ulong baseBuf = BitConverter.ToUInt64(hdr, 0x60);
-                    string fullName = ReadUnicodeString(fullBuf, fullLen);
-                    string baseName = ReadUnicodeString(baseBuf, baseLen);
-                    if (dllBase != 0 && sizeOfImage != 0)
-                    {
-                        ModuleInfo m = new ModuleInfo();
-                        m.Name = baseName.Length > 0 ? baseName : fullName;
-                        m.Path = fullName;
-                        m.Base = dllBase;
-                        m.Size = sizeOfImage;
-                        list.Add(m);
-                    }
-                    ulong next;
-                    if (!TryReadU64(cur, out next) || next == 0 || next == head) break;
-                    cur = next;
+                    WalkModuleList(heads[li], linkOffsets[li], false, list, seen);
+                    WalkModuleList(heads[li], linkOffsets[li], true, list, seen);
                 }
             }
             catch
@@ -440,18 +439,144 @@ namespace CFESP
             return list;
         }
 
+        private void WalkModuleList(ulong headAddr, int linkOffset, bool backwards, List<ModuleInfo> list, HashSet<ulong> seen)
+        {
+            ulong cur;
+            if (!TryReadU64Retry(headAddr + (backwards ? 8UL : 0UL), out cur)) return;
+            for (int i = 0; i < 512; i++)
+            {
+                if (cur == 0 || cur == headAddr || !IsUserRange(cur)) break;
+                ulong entryBase = cur - (ulong)linkOffset;
+                ulong dllBase;
+                if (!TryReadU64Retry(entryBase + 0x30, out dllBase)) dllBase = 0;
+                uint sizeOfImage;
+                if (!TryReadU32Retry(entryBase + 0x40, out sizeOfImage)) sizeOfImage = 0;
+                byte[] lenBuf = new byte[8];
+                ushort fullLen = 0, baseLen = 0;
+                if (ReadWithRetry(entryBase + 0x48, lenBuf, 2, 3)) fullLen = BitConverter.ToUInt16(lenBuf, 0);
+                ulong fullBuf;
+                if (!TryReadU64Retry(entryBase + 0x50, out fullBuf)) fullBuf = 0;
+                if (ReadWithRetry(entryBase + 0x58, lenBuf, 2, 3)) baseLen = BitConverter.ToUInt16(lenBuf, 0);
+                ulong baseBuf;
+                if (!TryReadU64Retry(entryBase + 0x60, out baseBuf)) baseBuf = 0;
+
+                string fullName = ReadUnicodeString(fullBuf, fullLen);
+                string baseName = ReadUnicodeString(baseBuf, baseLen);
+                if (baseName.Length == 0 && fullName.Length > 0)
+                {
+                    int slash = fullName.LastIndexOfAny(new char[] { '\\', '/' });
+                    baseName = (slash >= 0 && slash + 1 < fullName.Length) ? fullName.Substring(slash + 1) : fullName;
+                }
+                if (dllBase != 0 && sizeOfImage != 0 && seen.Add(dllBase))
+                {
+                    ModuleInfo m = new ModuleInfo();
+                    m.Name = baseName.Length > 0 ? baseName : fullName;
+                    m.Path = fullName;
+                    m.Base = dllBase;
+                    m.Size = sizeOfImage;
+                    list.Add(m);
+                }
+                ulong next;
+                if (!TryReadU64Retry(cur + (backwards ? 8UL : 0UL), out next)) break;
+                if (next == 0 || next == cur) break;
+                cur = next;
+            }
+        }
+
         private static bool IsUserRange(ulong p)
         {
             return p >= 0x10000UL && p < 0x00007FFFFFFFFFFFUL;
+        }
+
+        private bool ReadWithRetry(ulong address, byte[] buffer, int size, int tries)
+        {
+            for (int i = 0; i < tries; i++)
+            {
+                if (Read(address, buffer, size)) return true;
+                if (_kernelMode) { try { ClearXlat(); } catch { } }
+            }
+            return false;
+        }
+
+        private bool TryReadU64Retry(ulong address, out ulong value)
+        {
+            value = 0;
+            byte[] b = new byte[8];
+            if (!ReadWithRetry(address, b, 8, 4)) return false;
+            value = BitConverter.ToUInt64(b, 0);
+            return true;
+        }
+
+        private bool TryReadU32Retry(ulong address, out uint value)
+        {
+            value = 0;
+            byte[] b = new byte[4];
+            if (!ReadWithRetry(address, b, 4, 4)) return false;
+            value = BitConverter.ToUInt32(b, 0);
+            return true;
         }
 
         private string ReadUnicodeString(ulong buffer, int byteLength)
         {
             if (buffer == 0 || byteLength <= 0 || byteLength > 1024) return "";
             byte[] raw = new byte[byteLength];
-            if (!Read(buffer, raw, byteLength)) return "";
+            if (!ReadWithRetry(buffer, raw, byteLength, 4)) return "";
             try { return Encoding.Unicode.GetString(raw); }
             catch { return ""; }
+        }
+
+        // ------------------------------------------------------------------
+        // Fallback module discovery through the page tables
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Kernel only: locate a loaded PE image in [start, end) by its export-directory DLL name.
+        /// Used when the PEB loader list has an entry whose heap page is non-resident, which hides
+        /// CShell_x64.dll (and breaks the InLoadOrder links around it) on some attach attempts.
+        /// </summary>
+        public ModuleInfo FindImageByExportName(string exportName, ulong start, ulong end)
+        {
+            if (!_kernelMode || _kr == null || _dtb == 0) return null;
+            ModuleInfo found = null;
+            byte[] hdr = new byte[0x1000];
+            LastFindTrace.Length = 0;
+            int nCb = 0;
+            bool fin = _kr.ScanRunStarts(_dtb, start, end, delegate(ulong va, ulong phys)
+            {
+                nCb++;
+                if (found != null) return true;
+                if (!_kr.ReadPhysFrame(phys, hdr, 0x1000)) return false;
+                if (hdr[0] != (byte)'M' || hdr[1] != (byte)'Z') return false;
+                if (TraceFind) LastFindTrace.AppendLine("MZ va=0x" + va.ToString("X"));
+                int peOff = BitConverter.ToInt32(hdr, 0x3C);
+                if (peOff <= 0 || peOff + 24 + 0x70 > hdr.Length) return false;
+                if (hdr[peOff] != (byte)'P' || hdr[peOff + 1] != (byte)'E' || hdr[peOff + 2] != 0 || hdr[peOff + 3] != 0) return false;
+                ushort magic = BitConverter.ToUInt16(hdr, peOff + 24);
+                if (magic != 0x20B) return false;
+                uint sizeOfImage = BitConverter.ToUInt32(hdr, peOff + 24 + 56);
+                if (sizeOfImage == 0) return false;
+                uint expRva = BitConverter.ToUInt32(hdr, peOff + 24 + 112);
+                if (expRva == 0) return false;
+                byte[] ed = new byte[40];
+                if (!Read(va + expRva, ed, ed.Length)) { if (TraceFind) LastFindTrace.AppendLine("edfail va=0x" + va.ToString("X") + " expRva=0x" + expRva.ToString("X") + " size=0x" + sizeOfImage.ToString("X")); return false; }
+                uint nameRva = BitConverter.ToUInt32(ed, 12);
+                if (nameRva == 0) return false;
+                byte[] nb = new byte[128];
+                if (!Read(va + nameRva, nb, nb.Length)) { if (TraceFind) LastFindTrace.AppendLine("namefail va=0x" + va.ToString("X") + " nameRva=0x" + nameRva.ToString("X")); return false; }
+                int len = 0;
+                while (len < nb.Length && nb[len] != 0) len++;
+                string nm = Encoding.ASCII.GetString(nb, 0, len);
+                if (TraceFind) LastFindTrace.AppendLine("image va=0x" + va.ToString("X") + " size=0x" + sizeOfImage.ToString("X") + " name='" + nm + "' expRva=0x" + expRva.ToString("X"));
+                if (!string.Equals(nm, exportName, StringComparison.OrdinalIgnoreCase)) return false;
+                ModuleInfo m = new ModuleInfo();
+                m.Name = nm;
+                m.Path = "";
+                m.Base = va;
+                m.Size = sizeOfImage;
+                found = m;
+                return true;
+            });
+            return found;
         }
 
         // ------------------------------------------------------------------

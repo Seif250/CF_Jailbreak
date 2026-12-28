@@ -76,6 +76,7 @@ namespace CFESP
         private const int BANK_RESERVE = 0x400000;         // reserve extra to align to 2 MB
         private const int XLAT_TTL_MS = 1500;
         private const uint MEM_COMMIT = 0x1000;
+        private const uint MEM_DECOMMIT = 0x4000;
         private const uint MEM_RESERVE = 0x2000;
         private const uint MEM_RELEASE = 0x8000;
         private const uint PAGE_NOACCESS = 0x01;
@@ -142,6 +143,9 @@ namespace CFESP
         private readonly ulong[] _batchOrig = new ulong[SLOT_COUNT];
         private readonly object _lock = new object();
         private bool _open;
+
+        /// <summary>Monotonic count of one-shot slot page acquisitions (1 per kernel page read).</summary>
+        public long SlotAcquires;
 
         public string LastError = "";
         public ulong KernelBase { get { return _kbase; } }
@@ -280,30 +284,31 @@ namespace CFESP
             if (reserve == IntPtr.Zero) { LastError = "VirtualAlloc bank reserve failed err=" + Marshal.GetLastWin32Error(); return null; }
             ulong rb = unchecked((ulong)reserve.ToInt64());
             ulong aligned = (rb + (ulong)(BANK_SIZE - 1)) & ~(ulong)(BANK_SIZE - 1);
-            IntPtr commit = VirtualAlloc(new IntPtr(unchecked((long)aligned)), new UIntPtr((uint)BANK_SIZE), MEM_COMMIT, 0x04);
-            if (commit == IntPtr.Zero)
+            // Commit and touch ONLY the anchor page (index 0). This forces the page-table page for
+            // the whole 2 MB region to exist; every slot page is committed on demand in
+            // AcquireSlot and decommitted in ReleaseSlot, so a slot VA is never mapped twice
+            // (stale TLB entries can never return an old physical frame).
+            IntPtr anchor = VirtualAlloc(new IntPtr(unchecked((long)aligned)), new UIntPtr((uint)SLOT_SIZE), MEM_COMMIT, 0x04);
+            if (anchor == IntPtr.Zero)
             {
-                LastError = "VirtualAlloc bank commit failed err=" + Marshal.GetLastWin32Error();
+                LastError = "VirtualAlloc bank anchor commit failed err=" + Marshal.GetLastWin32Error();
                 VirtualFree(reserve, UIntPtr.Zero, MEM_RELEASE);
                 return null;
             }
-            // Touch ONLY the anchor page (index 0). This forces the page-table page for the whole
-            // 2 MB region to exist; every other page stays untouched with a demand-zero PTE.
-            Marshal.WriteByte(commit, 0, 0x5A);
+            Marshal.WriteByte(anchor, 0, 0x5A);
             ulong pteAddr = unchecked(_pteBase + ((aligned >> 12) * 8UL));
-            ulong o1 = 0, o2 = 0;
-            if (!KRead64(pteAddr + 8, out o1) || !KRead64(pteAddr + (ulong)((BANK_PAGES - 1) * 8), out o2)
-                || (o1 & 1) != 0 || o2 != o1 || o1 == 0)
+            ulong o0 = 0;
+            if (!KRead64(pteAddr, out o0) || (o0 & 1) == 0)
             {
-                LastError = "bank PTE validation failed (slot1=0x" + o1.ToString("X") + " slot511=0x" + o2.ToString("X") + ")";
+                LastError = "bank anchor PTE validation failed (pte0=0x" + o0.ToString("X") + ")";
                 VirtualFree(reserve, UIntPtr.Zero, MEM_RELEASE);
                 return null;
             }
             Bank b = new Bank();
             b.Reserve = reserve;
-            b.Base = commit;
+            b.Base = anchor;
             b.PteBaseAddr = pteAddr;
-            b.OrigPte = o1;
+            b.OrigPte = 0;
             b.Next = 1; // page 0 is the touched anchor
             return b;
         }
@@ -313,34 +318,44 @@ namespace CFESP
             slotVa = IntPtr.Zero; pteAddr = 0; origPte = 0;
             if (_curBank == null || _curBank.Next >= BANK_PAGES)
             {
+                // Banks are never freed/reused: a fresh 2 MB VA range per 511 slots keeps any
+                // stale TLB translation from a previously forged PTE out of the picture.
                 Bank nb = CreateBankLocked();
                 if (nb == null) return false;
                 _banks.Add(nb);
                 _curBank = nb;
             }
             Bank b = _curBank;
-            int idx = b.Next++;
-            slotVa = new IntPtr(b.Base.ToInt64() + (long)idx * SLOT_SIZE);
-            pteAddr = b.PteBaseAddr + (ulong)(idx * 8);
-            origPte = b.OrigPte;
+            int idx = b.Next;
+            IntPtr va = new IntPtr(b.Base.ToInt64() + (long)idx * SLOT_SIZE);
+            if (VirtualAlloc(va, new UIntPtr((uint)SLOT_SIZE), MEM_COMMIT, 0x04) != va)
+            {
+                LastError = "VirtualAlloc slot commit failed err=" + Marshal.GetLastWin32Error();
+                return false;
+            }
+            ulong pa = b.PteBaseAddr + (ulong)(idx * 8);
+            ulong orig = 0;
+            if (!KRead64(pa, out orig))
+            {
+                VirtualFree(va, new UIntPtr((uint)SLOT_SIZE), MEM_DECOMMIT);
+                return false;
+            }
+            b.Next = idx + 1;
+            slotVa = va; pteAddr = pa; origPte = orig;
+            SlotAcquires++;
             return true;
         }
 
-        /// <summary>Release banks whose 511 slots are all spent (all their PTEs are already restored).</summary>
+        /// <summary>Restore the original (non-present demand-zero) PTE and drop the slot page.</summary>
+        private void ReleaseSlot(IntPtr slotVa, ulong pteAddr, ulong origPte)
+        {
+            KWrite64(pteAddr, origPte);
+            VirtualFree(slotVa, new UIntPtr((uint)SLOT_SIZE), MEM_DECOMMIT);
+        }
+
+        /// <summary>Legacy hook: banks stay reserved until Close().</summary>
         private void RecycleFullBanks()
         {
-            if (_banks.Count == 0) return;
-            for (int i = _banks.Count - 1; i >= 0; i--)
-            {
-                Bank b = _banks[i];
-                if (b.Next >= BANK_PAGES)
-                {
-                    if (ReferenceEquals(b, _curBank)) _curBank = null;
-                    VirtualFree(b.Reserve, UIntPtr.Zero, MEM_RELEASE);
-                    _banks.RemoveAt(i);
-                }
-            }
-            if (_curBank == null && _banks.Count > 0) _curBank = _banks[_banks.Count - 1];
         }
 
         // ------------------------------------------------------------------
@@ -447,8 +462,7 @@ namespace CFESP
             }
             finally
             {
-                KWrite64(spa, sorig);
-                RecycleFullBanks();
+                ReleaseSlot(sva, spa, sorig);
             }
             return ok;
         }
@@ -473,8 +487,7 @@ namespace CFESP
                 }
                 finally
                 {
-                    KWrite64(spa, sorig);
-                    RecycleFullBanks();
+                    ReleaseSlot(sva, spa, sorig);
                 }
                 if (!ok) return false;
                 paddr += (ulong)n; dstOff += n; len -= n;
@@ -505,10 +518,34 @@ namespace CFESP
             if ((e & 1) == 0) return 0;
             if ((e & 0x80UL) != 0) return CheckPfn(((e & PFN_MASK) >> 12) + ((page >> 12) & 0x1FFUL)); // 2 MB page
             if (!PhysReadU64((e & PFN_MASK) + (((page >> 12) & 0x1FFUL) * 8UL), out e)) return 0;
-            // Present page, or a transition PTE (bit 11 set, not a prototype PTE): in both cases
-            // the PFN field points at the resident physical frame, so it is safe to map.
-            if (!IsResidentLeaf(e)) return 0;
-            return CheckPfn((e & PFN_MASK) >> 12);
+            // Present page: PFN field is bits 12..51. Non-present transition PTE (bit 11 set,
+            // prototype bit 10 clear): bit 45 is a software flag, clear it before extracting PFN.
+            if ((e & 1) != 0) return CheckPfn((e & PFN_MASK) >> 12);
+            if ((e & 0xC00UL) == 0x800UL) return CheckPfn((e & 0x000FDFFFFFFFF000UL) >> 12);
+            return 0;
+        }
+
+        /// <summary>Resolve the raw leaf PTE for a VA (0 when an upper level is not present). Diagnostics only.</summary>
+        public bool GetLeafPte(ulong dtb, ulong va, out ulong pte)
+        {
+            pte = 0;
+            lock (_lock)
+            {
+                if (!_open) return false;
+                ulong page = va & ~0xFFFUL;
+                ulong dtbPage = dtb & PFN_MASK;
+                if (dtbPage == 0 || dtbPage >= (_maxPfn << 12)) return false;
+                ulong e;
+                if (!PhysReadU64(dtbPage + (((page >> 39) & 0x1FFUL) * 8UL), out e) || (e & 1) == 0) return false;
+                if (!PhysReadU64((e & PFN_MASK) + (((page >> 30) & 0x1FFUL) * 8UL), out e) || (e & 1) == 0) return false;
+                if ((e & 0x80UL) != 0) { pte = e; return true; }
+                if (!PhysReadU64((e & PFN_MASK) + (((page >> 21) & 0x1FFUL) * 8UL), out e) || (e & 1) == 0) return false;
+                if ((e & 0x80UL) != 0) { pte = e; return true; }
+                // Leaf entry is returned raw even when not present (prototype / transition / paged).
+                if (!PhysReadU64((e & PFN_MASK) + (((page >> 12) & 0x1FFUL) * 8UL), out e)) return false;
+                pte = e;
+                return true;
+            }
         }
 
         private bool Translate(ulong dtb, ulong vaPage, out ulong pfn)
@@ -600,7 +637,7 @@ namespace CFESP
                         }
                         finally
                         {
-                            for (int i = 0; i < written; i++) KWrite64(_batchPte[i], _batchOrig[i]);
+                            for (int i = 0; i < written; i++) ReleaseSlot(_batchVa[i], _batchPte[i], _batchOrig[i]);
                         }
                     }
                 }
@@ -611,6 +648,124 @@ namespace CFESP
                 return result;
             }
         }
+
+        // ------------------------------------------------------------------
+        // Page-table image discovery fallback (loader entries can sit on non-resident pages)
+        // ------------------------------------------------------------------
+
+        public delegate bool PresentPageCallback(ulong va, ulong physAddr);
+
+        /// <summary>
+        /// Map one physical frame (4 KB aligned) into a one-shot slot and copy bytes out of it.
+        /// Caller must hold _lock (or be inside a method that does).
+        /// </summary>
+        private bool MapPhysCopyLocked(ulong paddrAligned, byte[] dst, int off, int len)
+        {
+            ulong pfn = paddrAligned >> 12;
+            if (pfn == 0 || pfn >= _maxPfn) return false;
+            IntPtr sva; ulong spa, sorig;
+            if (!AcquireSlot(out sva, out spa, out sorig)) return false;
+            bool ok = false;
+            try
+            {
+                if (!KWrite64(spa, paddrAligned | PTE_NX)) return false;
+                Marshal.Copy(sva, dst, off, len);
+                ok = true;
+            }
+            finally
+            {
+                ReleaseSlot(sva, spa, sorig);
+            }
+            return ok;
+        }
+
+        /// <summary>Read up to 4 KB from a physical frame (used by the image-base fallback finder).</summary>
+        public bool ReadPhysFrame(ulong paddrAligned, byte[] dst, int len)
+        {
+            lock (_lock)
+            {
+                if (!_open) return false;
+                return MapPhysCopyLocked(paddrAligned & ~0xFFFUL, dst, 0, Math.Min(len, SLOT_SIZE));
+            }
+        }
+
+        /// <summary>
+        /// Walk the process page tables (physical reads only) and report every resident page that
+        /// starts a run of resident pages inside [start, end). Large-page regions are reported at
+        /// their first page. Returns true when the callback asked to stop.
+        /// </summary>
+        public bool ScanRunStarts(ulong dtb, ulong start, ulong end, PresentPageCallback cb)
+        {
+            ScanPdMapFail = ScanPtMapFail = ScanLeaf = 0;
+            lock (_lock)
+            {
+                if (!_open) { ScanError = "not open"; return false; }
+                bool stopped = false;
+                try
+                {
+                    ulong s = start & ~0xFFFUL, e = (end + 0xFFFUL) & ~0xFFFUL;
+                    if (e <= s) return false;
+                    ulong dtbBase = dtb & PFN_MASK;
+                    byte[] pd = new byte[0x1000];
+                    byte[] pt = new byte[0x1000];
+                    int i4First = (int)((s >> 39) & 0x1FFUL);
+                    int i4Last = (int)(((e - 1) >> 39) & 0x1FFUL);
+                    for (int i4 = i4First; i4 <= i4Last && !stopped; i4++)
+                    {
+                        ulong e4;
+                        if (!PhysReadU64(dtbBase + (ulong)i4 * 8UL, out e4) || (e4 & 1) == 0) continue;
+                        ulong pdptBase = e4 & PFN_MASK;
+                        ulong va4 = (ulong)i4 << 39;
+                        for (int i3 = 0; i3 < 512 && !stopped; i3++)
+                        {
+                            ulong va3 = va4 | ((ulong)i3 << 30);
+                            if (va3 >= e || va3 + 0x40000000UL <= s) continue;
+                            ulong e3;
+                            if (!PhysReadU64(pdptBase + (ulong)i3 * 8UL, out e3) || (e3 & 1) == 0) continue;
+                            if ((e3 & 0x80UL) != 0)
+                            {
+                                if (va3 >= s && cb(va3, e3 & PFN_MASK)) stopped = true;
+                                continue;
+                            }
+                            if (!MapPhysCopyLocked(e3 & PFN_MASK, pd, 0, 0x1000)) { ScanPdMapFail++; continue; }
+                            for (int i2 = 0; i2 < 512 && !stopped; i2++)
+                            {
+                                ulong va2 = va3 | ((ulong)i2 << 21);
+                                if (va2 >= e || va2 + 0x200000UL <= s) continue;
+                                ulong e2 = BitConverter.ToUInt64(pd, i2 * 8);
+                                if ((e2 & 1) == 0) continue;
+                                if ((e2 & 0x80UL) != 0)
+                                {
+                                    if (va2 >= s && cb(va2, e2 & PFN_MASK)) stopped = true;
+                                    continue;
+                                }
+                                if (!MapPhysCopyLocked(e2 & PFN_MASK, pt, 0, 0x1000)) { ScanPtMapFail++; continue; }
+                                bool prev = false; // first page of each PT is treated as a possible run start
+                                for (int i1 = 0; i1 < 512 && !stopped; i1++)
+                                {
+                                    ulong pte = BitConverter.ToUInt64(pt, i1 * 8);
+                                    bool pres = IsResidentLeaf(pte);
+                                    if (pres && !prev)
+                                    {
+                                        ulong va = va2 | ((ulong)i1 << 12);
+                                        ulong phys = ((pte & 0x800UL) != 0 && (pte & 1) == 0)
+                                            ? (pte & 0x000FDFFFFFFFF000UL) : (pte & PFN_MASK);
+                                        if (va >= s && va < e && cb(va, phys)) stopped = true;
+                                    }
+                                    prev = pres;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { ScanError = ex.ToString(); }
+                return stopped;
+            }
+        }
+
+        public string ScanError = "";
+        public string DebugBank { get { return _curBank == null ? "null" : ("next=" + _curBank.Next + " banks=" + _banks.Count + " lastErr=" + LastError); } }
+        public int ScanPdMapFail, ScanPtMapFail, ScanLeaf;
 
         /// <summary>
         /// Region view for the scanner (replaces VirtualQueryEx on an unreadable process): returns
@@ -689,13 +844,11 @@ namespace CFESP
                     }
                     finally
                     {
-                        KWrite64(spa, sorig);
+                        ReleaseSlot(sva, spa, sorig);
                     }
                 }
-                finally
-                {
-                    RecycleFullBanks();
-                }
+                catch { }
+                return true;
             }
         }
 

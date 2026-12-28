@@ -143,7 +143,9 @@ namespace CFESP
                     && o.PlayerObject == 0x8 && o.PlayerClientId == 0x10 && o.PlayerTeam == 0x11 && o.PlayerName == 0x12
                     && o.PlayerCharFx == 0x20 && o.PlayerHealth == 0x4C && o.ObjFoot == 0x8 && o.ObjHead == 0x14
                     && o.ObjAbs == 0x1BC && o.ObjBones == 0x2978 && o.CharFxDead == 0x760 && o.DpView == 0x2C70
-                    && o.DpProj == 0x2CB0 && o.DpViewport == 0x2CF0, null);
+                    && o.DpProj == 0x2CB0 && o.DpViewport == 0x2CF0
+                    && o.VtName == 28 && o.VtHealth == 41 && o.VtCharFx == 44 && o.VtTeam == 92 && o.VtArmor == 21
+                    && o.CharFxPos == 0x1E0 && Math.Abs(o.HeadHeight - 72f) < 0.01f, null);
             }
             finally
             {
@@ -228,7 +230,7 @@ namespace CFESP
         private static int Run(string[] args)
         {
             Native.SetProcessDPIAware();
-            bool demo = false, console = false, selfTest = false, scanTest = false, diag = false, ktest = false, scanKernel = false, noPicker = false;
+            bool demo = false, console = false, selfTest = false, scanTest = false, diag = false, ktest = false, scanKernel = false, noPicker = false, probe = false;
             string configPath = null;
             for (int i = 0; i < args.Length; i++)
             {
@@ -239,6 +241,7 @@ namespace CFESP
                 else if (a == "--scantest") scanTest = true;
                 else if (a == "--kscantest") { scanTest = true; scanKernel = true; }
                 else if (a == "--ktest") ktest = true;
+                else if (a == "--probe") probe = true;
                 else if (a == "--diag") diag = true;
                 else if (a == "--no-picker") noPicker = true;
                 else if (a == "--scanhost" && i + 1 < args.Length) return ScanTest.RunScanHost(args[i + 1]);
@@ -268,13 +271,14 @@ namespace CFESP
                 Native.AttachConsole(Native.ATTACH_PARENT_PROCESS);
                 return SelfTest.Run();
             }
-            if (scanTest || ktest)
+            if (scanTest || ktest || probe)
             {
                 // These need the kernel backend; relaunch elevated once if started unelevated.
                 if (!DriverHost.IsElevated())
                 {
                     if (TryElevate(args)) return 0;
                 }
+                if (probe) return Probe.Run();
                 if (scanTest) return ScanTest.RunScanTest(scanKernel);
                 return KTest.Run();
             }

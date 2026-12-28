@@ -168,6 +168,22 @@ namespace CFESP
                     "base=0x" + selfMod.Base.ToString("X") + " size=0x" + pi.SizeOfImage.ToString("X") + " sections=" + pi.Sections.Count + " ts=0x" + pi.TimeDateStamp.ToString("X"));
             }
 
+            // --- page-table image finder (fallback for loader entries on non-resident pages)
+            {
+                Stopwatch swf = Stopwatch.StartNew();
+                ModuleInfo nt = null;
+                for (int i = 0; i < mods.Count; i++)
+                    if (string.Equals(mods[i].Name, "ntdll.dll", StringComparison.OrdinalIgnoreCase)) nt = mods[i];
+                ModuleInfo nf = self.FindImageByExportName("ntdll.dll", 0x7F0000000000UL, 0x800000000000UL);
+                swf.Stop();
+                L("INFO image find " + swf.ElapsedMilliseconds + " ms");
+                Check("page-table image finder finds ntdll.dll",
+                    nf != null && nt != null && nf.Base == nt.Base && nf.Size == nt.Size,
+                    (nf != null ? "found=0x" + nf.Base.ToString("X") + "+0x" + nf.Size.ToString("X") : "not found")
+                    + " expected=" + (nt != null ? "0x" + nt.Base.ToString("X") + "+0x" + nt.Size.ToString("X") : "-")
+                    + " ms=" + swf.ElapsedMilliseconds);
+            }
+
             // --- cross-process: hidden throwaway cmd.exe child
             Process child = null;
             try

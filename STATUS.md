@@ -1,3 +1,35 @@
+﻿# 2026-12-29 update: new CPlayerInfo3rd layout, read-rate limiter, skeleton/fullscreen
+
+* **New player layout (CPlayerInfo3rd)**: shell + 0x10 holds 24 object pointers; the per-class field
+  offsets (name, hp, CharacFX*, team, armor) are decoded at runtime from the vtable getter thunks
+  (`lea/mov rax|eax,[rcx+disp]`, `movzx eax,byte [rcx+disp]`) and cached per vtable.
+  CharacFX world foot position is at +0x1E0.
+* **Read-rate limiter (important)**: the previous live build did ~90 kernel page reads per tick at
+  60 Hz (each page read = slot commit + PTE IOCTL + copy + decommit) and froze the desktop after
+  ~3 minutes. The snapshot builder now:
+  - reads only the 4 KB pages that hold needed fields (not the whole 0x2800-byte object),
+  - refreshes active metadata (hp/team/armor/CharacFX) round-robin at ~1 slot per tick (default
+    1000 ms TTL) and inactive slots every 4000 ms,
+  - hard-caps page reads per snapshot (`max_pages_per_tick=64`, typical tick ~15-20 pages),
+  - recommends `data_hz=15` (default in dist ini),
+  - logs `pagesTick` and `readsPerSec` in the 5-second state line.
+* **Local player**: the local CharacFX posA holds the sentinel triple `0xFF000000` (first-person
+  model has no world transform); it is selected as local when exactly one active slot has it.
+  Camera-eye fallback uses the corrected row-vector inverse `-T * R^-1`. `LocalAbs` is NaN while the
+  local foot is unknown (radar and distance hide instead of showing bogus numbers).
+* **Diagnostics**: one-shot `diag view` / `diag proj` raw floats, `diag vp`, four camera-eye
+  conventions (c0..c3) with per-slot horizontal/vertical distances and W2S screen projections.
+* **Skeleton**: new layout exposes no bones, so a screen-space stick figure is drawn between the
+  projected head and feet; bone lines are still used when a snapshot has bones (demo/old layout).
+* **Dead players**: slots with hp <= 0 are never added to the snapshot and the renderer also skips
+  `Health <= 0`; boxes/skeletons disappear on death.
+* **Defaults requested**: `skeleton=1`, `team_filter=1`, `show_allies=0`, `aim_enabled=1`,
+  `recoil_control=1`; names and health bars remain independent toggles (F3/F4 or picker).
+* **Fullscreen**: overlay client-rect tracking + topmost re-assert; `borderless_fullscreen=1`
+  converts a bordered windowed game window to borderless fullscreen on its monitor.
+
+NOTE: this update has NOT been live-verified in a match yet (build + self-test pass only). The next
+live run must be checked against `diag view`/`diag cam` output before trusting ESP placement.
 # Status and research notes (2026-12-28)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
@@ -236,3 +268,4 @@ Known 26200 constants: `PsInitialSystemProcess 0xfc7af0`, `ActiveProcessHead 0xf
 * `.gitignore` excludes `dist/`, `bin/`, `obj/`, `*.exe`, `*.pdb`, `*.log`, `driver/`, `*.sys`.
 * Do not commit `driver\drv.sys` (signed third-party driver binary), `dist\`, logs or crash dumps.
 * `tools\` keeps the research probes for reference; none are loaded by `AppHost.exe`.
+

@@ -34,25 +34,25 @@ namespace CFESP
             if (mem == IntPtr.Zero) return 1;
             ulong b = (ulong)mem.ToInt64();
 
-            // ---- fake LTClientShell object + entity slot
-            const int ShellObjOff = 0x4000, PlayerObjOff = 0x6000, ShellGlobalOff = 0x8000;
-            W4(b + ShellObjOff + 0x4DC, 1);          // Local_ID
-            W4(b + ShellObjOff + 0x4F4, 1);          // ingame
-            W8(b + ShellObjOff + 0x10, (long)(b + PlayerObjOff)); // entity slot 0
-            W8(b + ShellGlobalOff, (long)(b + ShellObjOff));
+            // ---- fake LTClientShell object stored INLINE at the lea rdx target
+            // (vtable pointer at +0, entity slots at +0x10, LocalId +0x4DC, InGame +0x4F4)
+            const int PlayerObjOff = 0x6000, ShellGlobalOff = 0x8000;
+            W8(b + ShellGlobalOff + 0, (long)(b + 0x9000)); // fake vtable pointer
+            W4(b + ShellGlobalOff + 0x4DC, 1);              // Local_ID
+            W4(b + ShellGlobalOff + 0x4F4, 1);              // ingame
+            W8(b + ShellGlobalOff + 0x10, (long)(b + PlayerObjOff)); // entity slot 0
 
-            // ---- fake ILTDrawPrim object + global
-            const int DpObjOff = 0xC000, DpGlobalOff = 0x8800;
+            // ---- fake ILTDrawPrim object stored INLINE at the lea rdx target
+            const int DpGlobalOff = 0x8800;
             // view: identity with translation
-            WF(b + DpObjOff + 0x2C70 + 0 * 4, 1f); WF(b + DpObjOff + 0x2C70 + 5 * 4, 1f); WF(b + DpObjOff + 0x2C70 + 10 * 4, 1f); WF(b + DpObjOff + 0x2C70 + 15 * 4, 1f);
-            WF(b + DpObjOff + 0x2C70 + 12 * 4, 12f); WF(b + DpObjOff + 0x2C70 + 13 * 4, 34f); WF(b + DpObjOff + 0x2C70 + 14 * 4, 56f);
+            WF(b + DpGlobalOff + 0x2C70 + 0 * 4, 1f); WF(b + DpGlobalOff + 0x2C70 + 5 * 4, 1f); WF(b + DpGlobalOff + 0x2C70 + 10 * 4, 1f); WF(b + DpGlobalOff + 0x2C70 + 15 * 4, 1f);
+            WF(b + DpGlobalOff + 0x2C70 + 12 * 4, 12f); WF(b + DpGlobalOff + 0x2C70 + 13 * 4, 34f); WF(b + DpGlobalOff + 0x2C70 + 14 * 4, 56f);
             // projection: typical perspective
-            WF(b + DpObjOff + 0x2CB0 + 0 * 4, 1.299f); WF(b + DpObjOff + 0x2CB0 + 5 * 4, 1.732f); WF(b + DpObjOff + 0x2CB0 + 10 * 4, 1000.1f);
-            WF(b + DpObjOff + 0x2CB0 + 11 * 4, 1f); WF(b + DpObjOff + 0x2CB0 + 14 * 4, -0.1f);
+            WF(b + DpGlobalOff + 0x2CB0 + 0 * 4, 1.299f); WF(b + DpGlobalOff + 0x2CB0 + 5 * 4, 1.732f); WF(b + DpGlobalOff + 0x2CB0 + 10 * 4, 1000.1f);
+            WF(b + DpGlobalOff + 0x2CB0 + 11 * 4, 1f); WF(b + DpGlobalOff + 0x2CB0 + 14 * 4, -0.1f);
             // viewport
-            W4(b + DpObjOff + 0x2CF0 + 0, 0); W4(b + DpObjOff + 0x2CF0 + 4, 0); W4(b + DpObjOff + 0x2CF0 + 8, 1920); W4(b + DpObjOff + 0x2CF0 + 12, 1080);
-            WF(b + DpObjOff + 0x2CF0 + 16, 0f); WF(b + DpObjOff + 0x2CF0 + 20, 1f);
-            W8(b + DpGlobalOff, (long)(b + DpObjOff));
+            W4(b + DpGlobalOff + 0x2CF0 + 0, 0); W4(b + DpGlobalOff + 0x2CF0 + 4, 0); W4(b + DpGlobalOff + 0x2CF0 + 8, 1920); W4(b + DpGlobalOff + 0x2CF0 + 12, 1080);
+            WF(b + DpGlobalOff + 0x2CF0 + 16, 0f); WF(b + DpGlobalOff + 0x2CF0 + 20, 1f);
 
             // ---- registration strings
             const int StrShellOff = 0x1000, StrDpOff = 0x1100;

@@ -11,11 +11,19 @@ process, so the reader uses a kernel read/write primitive instead:
 * the tool paints a click-through, never-focused, topmost layered overlay over the game's client area.
 
 Features: 2D boxes (full / corner / filled), health bars, names, distances, tracelines, head markers,
-skeleton (19 bones), team colours and team filter, max-distance filter, optional radar, FOV circle,
+skeleton (bone lines when bone data is available, otherwise a stick figure built from the projected
+foot/head positions), team colours and team filter, max-distance filter, optional radar, FOV circle,
 external mouse aimbot with selectable aim key / target / smoothing, mouse-based recoil control,
 hotkeys, a dark themed startup feature picker (Visuals / Aimbot / Colors) and an INI config that is
 generated on first run. There is no in-game menu: the picker is shown once before the overlay starts,
 and ESP toggles can still be changed with F1–F11 in game.
+
+Fullscreen: the overlay follows the game window's client rectangle every frame (`GetClientRect` +
+`ClientToScreen`) and re-asserts topmost, so it works in windowed, borderless and Windows-composed
+fullscreen modes. With `borderless_fullscreen=1` (default, `[general]`) a bordered windowed game
+window is converted into a borderless fullscreen window on its monitor so the overlay always sits on
+top; exclusive Direct3D fullscreen windows are left untouched (Windows cannot draw an external
+layered window over a true exclusive-fullscreen swapchain).
 
 > **Use at your own risk — disposable accounts only.**
 > CrossFire runs XIGNCODE3 and Z8Games bans accounts for ESP/overlay/memory-reading tools. The tool

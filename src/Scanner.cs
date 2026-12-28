@@ -29,13 +29,22 @@ namespace CFESP
 
     /// <summary>
     /// Resolves engine globals without a fixed RVA table:
-    ///   registration string ("IClientShell.Default") -> RIP-relative LEA xref -> adjacent
-    ///   LEA of a global pointer (usually rdx) -> validated pointer.
-    /// The same idea the public CrossFire DMA project uses, done on a live process image.
+    ///   registration string ("IClientShell.Default") -> RIP-relative LEA xref -> the real
+    ///   interface-creation idiom
+    ///       lea r8,  "I....Default"          (4C 8D 05 disp32)
+    ///       lea rdx, [rip+global]            (48 8D 15 disp32)
+    ///       call    qword ptr [rax+20h]      (FF 50 20)
+    ///   -> validated pointer stored in that global.
+    /// The interface-name tables look similar (lea rdx, name ; mov [rip+], rdx ; mov dword [rip+], 4)
+    /// and are deliberately ignored.
+    ///
+    /// Reading is page-resilient: the kernel backend can only read resident pages, so a bulk chunk
+    /// that crosses one non-resident page fails as a whole. Every failed chunk falls back to reading
+    /// one page at a time and simply skipping the unreadable pages instead of skipping 64 KB..4 MB.
     /// </summary>
     public static class Scanner
     {
-        private const int CHUNK = 4 * 1024 * 1024;
+        private const int CHUNK = 64 * 1024;
         private const int STRING_OVERLAP = 64;
         private const int CODE_OVERLAP = 16;
 
@@ -45,6 +54,8 @@ namespace CFESP
             byte[] pattern = Encoding.ASCII.GetBytes(needle);
             List<GlobalCandidate> all = new List<GlobalCandidate>();
             Dictionary<ulong, GlobalCandidate> byVa = new Dictionary<ulong, GlobalCandidate>();
+
+            try { mem.ClearXlat(); } catch { }
 
             for (int mi = 0; mi < modules.Count; mi++)
             {
@@ -63,81 +74,85 @@ namespace CFESP
                 List<ulong> xrefs = FindLeaXrefs(mem, mod.Base, mod.Size, hitSet);
                 result.Trace.Add("  rip-relative LEA xrefs: " + xrefs.Count + (xrefs.Count > 0 ? " -> " + JoinHex(xrefs, 8) : ""));
 
+                int tableSkipped = 0, nonAccessor = 0;
                 for (int xi = 0; xi < xrefs.Count; xi++)
                 {
                     ulong xrefVa = xrefs[xi];
-                    byte[] code = new byte[48];
-                    if (!mem.Read(xrefVa, code, code.Length)) continue;
-                    for (int i = 1; i + 7 <= code.Length; i++)
+                    byte[] code = new byte[64];
+                    if (!mem.Read(xrefVa, code, code.Length))
                     {
-                        if ((code[i] & 0xF8) != 0x48) continue;
-                        if (code[i + 1] != 0x8D) continue;
-                        byte modrm = code[i + 2];
-                        if ((modrm & 0xC7) != 0x05) continue;
-                        int disp = BitConverter.ToInt32(code, i + 3);
-                        ulong insnVa = xrefVa + (ulong)i;
+                        if (!ReadRetry(mem, xrefVa, code, code.Length, 3)) continue;
+                    }
+                    int reg0;
+                    if (!DecodeLea(code, 0, out reg0)) continue;
+
+                    // Table-init entry: lea rdx, name ; mov [rip+disp], rdx ; mov dword [rip+disp], 4
+                    if (reg0 == 2 && code.Length >= 14 && code[7] == 0x48 && code[8] == 0x89 && code[9] == 0x15)
+                    {
+                        tableSkipped++;
+                        continue;
+                    }
+
+                    // Interface-creation call site: name is loaded into r8 (first argument).
+                    if (reg0 != 8)
+                    {
+                        nonAccessor++;
+                        continue;
+                    }
+
+                    bool foundHere = false;
+                    int scanLast = Math.Min(32, code.Length - 7);
+                    for (int j = 7; j <= scanLast; j++)
+                    {
+                        int r2;
+                        if (!DecodeLea(code, j, out r2)) continue;
+                        if (r2 != 2) continue; // the global is passed in rdx
+                        int disp = BitConverter.ToInt32(code, j + 3);
+                        ulong insnVa = xrefVa + (ulong)j;
                         ulong target = unchecked(insnVa + 7UL + (ulong)(long)disp);
                         if (target < mod.Base || target >= mod.Base + mod.Size) continue;
                         if (hitSet.Contains(target)) continue;
-
-                        int reg = (modrm >> 3) & 7;
-                        if ((code[i] & 4) != 0) reg += 8;
+                        int callAt = FindIfaceCall(code, j + 7, code.Length);
+                        if (callAt < 0) continue;
 
                         GlobalCandidate cand;
-                        if (!byVa.TryGetValue(target, out cand))
+                        if (byVa.TryGetValue(target, out cand))
                         {
-                            cand = new GlobalCandidate();
-                            cand.Module = mod.Name;
-                            cand.GlobalVa = target;
-                            cand.GlobalRva = target - mod.Base;
-                            cand.Reg = RegName(reg);
-                            cand.Score = 0;
-
-                            // Adjacent call through the object's vtable (the standard registration idiom):
-                            //   lea r8, "I...Default" ; lea rdx, global ; call qword ptr [rax+20h]
-                            int after = i + 7;
-                            if (after + 3 <= code.Length && code[after] == 0xFF && (code[after + 1] == 0x50 || code[after + 1] == 0x90))
+                            if (!cand.Note.Contains("accessor@" + xrefVa.ToString("X")))
                             {
-                                cand.Score += 2;
-                                cand.Note += "vtable-call ";
+                                cand.Score += 1;
+                                cand.Note += " accessor@" + xrefVa.ToString("X");
                             }
-                            if (reg == 2) cand.Score += 1; // rdx is the usual second argument
-
-                            ulong rbase, rsize;
-                            uint prot, state;
-                            if (mem.QueryRegion(target, out rbase, out rsize, out prot, out state))
-                            {
-                                uint p = prot & 0xFF;
-                                if (state == Native.MEM_COMMIT && (p == Native.PAGE_READWRITE || p == Native.PAGE_WRITECOPY || p == Native.PAGE_EXECUTE_READWRITE || p == Native.PAGE_EXECUTE_WRITECOPY))
-                                {
-                                    cand.Score += 1;
-                                }
-                            }
-
-                            if (validator != null)
-                            {
-                                int vs = validator(target);
-                                if (vs > 0) cand.Score += vs;
-                                if (vs >= 4)
-                                {
-                                    cand.Validated = true;
-                                    cand.Note += "validated(score=" + vs + ")";
-                                }
-                                else
-                                {
-                                    cand.Note += "unvalidated(" + vs + ")";
-                                }
-                            }
-                            byVa[target] = cand;
-                            all.Add(cand);
+                            foundHere = true;
+                            continue;
                         }
-                        else if (reg == 2 && !cand.Note.Contains("rdx"))
+
+                        cand = new GlobalCandidate();
+                        cand.Module = mod.Name;
+                        cand.GlobalVa = target;
+                        cand.GlobalRva = target - mod.Base;
+                        cand.Reg = "rdx";
+                        cand.Score = 5; // lea r8 name + lea rdx global + call [reg+20h]: the engine's interface accessor
+                        cand.Note = "iface-accessor@" + xrefVa.ToString("X") + " ";
+
+                        if (IsWritableData(mem, target)) cand.Score += 1;
+
+                        int vs = 0;
+                        if (validator != null)
                         {
-                            cand.Score += 1;
-                            cand.Note += "rdx";
+                            vs = validator(target);
+                            if (vs > 0) cand.Score += vs;
                         }
+                        cand.Validated = true; // structural match is unambiguous; data page may just be paged out right now
+                        cand.Note += "validator=" + vs + (vs >= 4 ? " (validated)" : " (deferred)");
+                        byVa[target] = cand;
+                        all.Add(cand);
+                        foundHere = true;
                     }
+                    if (!foundHere) nonAccessor++;
                 }
+                if (tableSkipped > 0 || nonAccessor > 0)
+                    result.Trace.Add("  xrefs skipped: " + tableSkipped + " table-init, " + nonAccessor + " non-accessor");
             }
 
             all.Sort(delegate(GlobalCandidate a, GlobalCandidate b) { return b.Score.CompareTo(a.Score); });
@@ -161,6 +176,62 @@ namespace CFESP
             return result;
         }
 
+        private static bool IsWritableData(ProcessMemory mem, ulong addr)
+        {
+            ulong rbase, rsize;
+            uint prot, state;
+            if (!mem.QueryRegion(addr, out rbase, out rsize, out prot, out state)) return false;
+            if (state != Native.MEM_COMMIT) return false;
+            uint p = prot & 0xFF;
+            return p == Native.PAGE_READWRITE || p == Native.PAGE_WRITECOPY
+                || p == Native.PAGE_EXECUTE_READWRITE || p == Native.PAGE_EXECUTE_WRITECOPY;
+        }
+
+        /// <summary>Decode a RIP-relative LEA (48/4C 8D modrm=00 reg rm=101 disp32) at buf[i].</summary>
+        private static bool DecodeLea(byte[] buf, int i, out int reg)
+        {
+            reg = 0;
+            if (i < 0 || i + 7 > buf.Length) return false;
+            byte rex = buf[i];
+            if ((rex & 0xF8) != 0x48) return false; // REX.W (optionally with R/X/B)
+            if (buf[i + 1] != 0x8D) return false;
+            byte modrm = buf[i + 2];
+            if ((modrm & 0xC7) != 0x05) return false; // mod=00, rm=101 -> RIP-relative
+            reg = ((modrm >> 3) & 7) + ((rex & 4) != 0 ? 8 : 0);
+            return true;
+        }
+
+        /// <summary>Find a `call qword ptr [reg+20h]` (FF /2 with disp8 0x20 or disp32 0x20) in buf[start..end).</summary>
+        private static int FindIfaceCall(byte[] buf, int start, int end)
+        {
+            for (int k = start; k + 2 <= end; k++)
+            {
+                if (buf[k] != 0xFF) continue;
+                byte modrm = buf[k + 1];
+                if ((modrm & 0x38) != 0x10) continue; // /2 = call
+                int mod = (modrm >> 6) & 3;
+                if (mod == 1)
+                {
+                    if (k + 2 < end && buf[k + 2] == 0x20) return k;
+                }
+                else if (mod == 2)
+                {
+                    if (k + 5 < end && buf[k + 2] == 0x20 && buf[k + 3] == 0 && buf[k + 4] == 0 && buf[k + 5] == 0) return k;
+                }
+            }
+            return -1;
+        }
+
+        private static bool ReadRetry(ProcessMemory mem, ulong addr, byte[] buf, int len, int tries)
+        {
+            for (int i = 0; i < tries; i++)
+            {
+                if (mem.Read(addr, buf, len)) return true;
+                try { mem.ClearXlat(); } catch { }
+            }
+            return false;
+        }
+
         public static List<ulong> FindStringHits(ProcessMemory mem, ulong modBase, ulong modSize, byte[] pattern)
         {
             List<ulong> hits = new List<ulong>();
@@ -179,33 +250,64 @@ namespace CFESP
                 if (state == Native.MEM_COMMIT && ProcessMemory.IsReadableProtect(prot))
                 {
                     ulong pos = rbase > addr ? rbase : addr;
+                    int carry = 0;
                     while (pos < rend)
                     {
-                        ulong remain = rend - pos;
-                        int want = (int)Math.Min((ulong)(CHUNK + STRING_OVERLAP), remain);
-                        if (!mem.Read(pos, buf, want))
+                        int avail = (int)Math.Min((ulong)CHUNK, rend - pos);
+                        if (mem.Read(pos, buf, carry, avail))
                         {
-                            pos += CHUNK;
-                            continue;
+                            int total = carry + avail;
+                            ScanStringBuffer(buf, total, pos - (ulong)carry, pattern, hits);
+                            carry = Math.Min(STRING_OVERLAP, total);
+                            Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
+                            pos += (ulong)avail;
                         }
-                        int limit = (int)Math.Min((ulong)CHUNK, remain);
-                        int last = want - pattern.Length;
-                        int i = 0;
-                        while (i <= last)
+                        else
                         {
-                            int idx = IndexOf(buf, pattern, i, last + 1);
-                            if (idx < 0) break;
-                            if (idx >= limit) break;
-                            hits.Add(pos + (ulong)idx);
-                            if (hits.Count >= 64) return hits;
-                            i = idx + 1;
+                            // Bulk read crossed a non-resident page: read page by page and keep going.
+                            ulong pend = pos + (ulong)avail;
+                            while (pos < pend)
+                            {
+                                int n = (int)Math.Min((ulong)4096, pend - pos);
+                                if (mem.Read(pos, buf, carry, n))
+                                {
+                                    int total = carry + n;
+                                    ScanStringBuffer(buf, total, pos - (ulong)carry, pattern, hits);
+                                    carry = Math.Min(STRING_OVERLAP, total);
+                                    Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
+                                }
+                                else
+                                {
+                                    carry = 0;
+                                }
+                                pos += (ulong)n;
+                            }
                         }
-                        pos += CHUNK;
+                        if (hits.Count >= 64) return hits;
                     }
                 }
                 addr = rend;
             }
             return hits;
+        }
+
+        private static void ScanStringBuffer(byte[] buf, int total, ulong baseVa, byte[] pattern, List<ulong> hits)
+        {
+            int last = total - pattern.Length;
+            if (last < 0) return;
+            int start = 0;
+            while (start <= last)
+            {
+                int idx = IndexOf(buf, pattern, start, total);
+                if (idx < 0 || idx > last) break;
+                ulong va = baseVa + (ulong)idx;
+                if (!hits.Contains(va))
+                {
+                    hits.Add(va);
+                    if (hits.Count >= 64) return;
+                }
+                start = idx + 1;
+            }
         }
 
         public static List<ulong> FindLeaXrefs(ProcessMemory mem, ulong modBase, ulong modSize, HashSet<ulong> targets)
@@ -226,39 +328,63 @@ namespace CFESP
                 if (state == Native.MEM_COMMIT && ProcessMemory.IsExecutableProtect(prot) && ProcessMemory.IsReadableProtect(prot))
                 {
                     ulong pos = rbase > addr ? rbase : addr;
+                    int carry = 0;
                     while (pos < rend)
                     {
-                        ulong remain = rend - pos;
-                        int want = (int)Math.Min((ulong)(CHUNK + CODE_OVERLAP), remain);
-                        if (!mem.Read(pos, buf, want))
+                        int avail = (int)Math.Min((ulong)CHUNK, rend - pos);
+                        if (mem.Read(pos, buf, carry, avail))
                         {
-                            pos += CHUNK;
-                            continue;
+                            int total = carry + avail;
+                            ScanXrefBuffer(buf, total, pos - (ulong)carry, targets, xrefs);
+                            carry = Math.Min(CODE_OVERLAP, total);
+                            Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
+                            pos += (ulong)avail;
                         }
-                        int limit = (int)Math.Min((ulong)CHUNK, remain);
-                        int last = want - 7;
-                        if (last > limit - 1) last = limit - 1;
-                        for (int i = 0; i <= last; i++)
+                        else
                         {
-                            byte rex = buf[i];
-                            if ((rex & 0xF8) != 0x48) continue;
-                            if (buf[i + 1] != 0x8D) continue;
-                            if ((buf[i + 2] & 0xC7) != 0x05) continue;
-                            int disp = BitConverter.ToInt32(buf, i + 3);
-                            ulong next = pos + (ulong)i + 7UL;
-                            ulong target = unchecked(next + (ulong)(long)disp);
-                            if (targets.Contains(target))
+                            ulong pend = pos + (ulong)avail;
+                            while (pos < pend)
                             {
-                                xrefs.Add(pos + (ulong)i);
-                                if (xrefs.Count >= 64) return xrefs;
+                                int n = (int)Math.Min((ulong)4096, pend - pos);
+                                if (mem.Read(pos, buf, carry, n))
+                                {
+                                    int total = carry + n;
+                                    ScanXrefBuffer(buf, total, pos - (ulong)carry, targets, xrefs);
+                                    carry = Math.Min(CODE_OVERLAP, total);
+                                    Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
+                                }
+                                else
+                                {
+                                    carry = 0;
+                                }
+                                pos += (ulong)n;
                             }
                         }
-                        pos += CHUNK;
+                        if (xrefs.Count >= 256) return xrefs;
                     }
                 }
                 addr = rend;
             }
             return xrefs;
+        }
+
+        private static void ScanXrefBuffer(byte[] buf, int total, ulong baseVa, HashSet<ulong> targets, List<ulong> xrefs)
+        {
+            int last = total - 7;
+            for (int i = 0; i <= last; i++)
+            {
+                byte rex = buf[i];
+                if ((rex & 0xF8) != 0x48) continue;
+                if (buf[i + 1] != 0x8D) continue;
+                if ((buf[i + 2] & 0xC7) != 0x05) continue;
+                int disp = BitConverter.ToInt32(buf, i + 3);
+                ulong insnVa = baseVa + (ulong)i;
+                ulong target = unchecked(insnVa + 7UL + (ulong)(long)disp);
+                if (targets.Contains(target))
+                {
+                    if (!xrefs.Contains(insnVa)) xrefs.Add(insnVa);
+                }
+            }
         }
 
         private static int IndexOf(byte[] haystack, byte[] needle, int start, int endExclusive)
@@ -275,13 +401,6 @@ namespace CFESP
                 if (j == n) return i;
             }
             return -1;
-        }
-
-        private static string RegName(int reg)
-        {
-            string[] n = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
-            if (reg >= 0 && reg < n.Length) return n[reg];
-            return "r?";
         }
 
         private static string JoinHex(List<ulong> values, int max)

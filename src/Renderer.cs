@@ -113,9 +113,10 @@ namespace CFESP
 
         private static void DrawPlayer(Graphics g, int width, int height, Snapshot s, PlayerSnap p, Config cfg, float sc, float ox, float oy)
         {
+            if (p.Health <= 0) return; // dead players never get a box/skeleton
             if (p.IsAlly && cfg.TeamFilter) return;
             if (p.IsAlly && !cfg.ShowAllies) return;
-            if (cfg.MaxDistance > 0f && p.Distance > cfg.MaxDistance) return;
+            if (cfg.MaxDistance > 0f && p.Distance > 0f && p.Distance > cfg.MaxDistance) return;
 
             float hx, hy, fx, fy;
             if (!Project(s, p.Head, sc, ox, oy, out hx, out hy)) return;
@@ -218,7 +219,7 @@ namespace CFESP
                 }
             }
 
-            if (cfg.Distance)
+            if (cfg.Distance && p.Distance > 0f)
             {
                 string txt = p.Distance.ToString("0.0") + " m";
                 float tw = g.MeasureString(txt, DistFont).Width;
@@ -240,22 +241,75 @@ namespace CFESP
                 }
             }
 
-            if (cfg.Skeleton && p.HasBones && p.Bones != null)
+            if (cfg.Skeleton)
             {
                 using (Pen pen = new Pen(col, 1.4f))
                 {
-                    for (int i = 0; i < BoneA.Length; i++)
+                    if (p.HasBones && p.Bones != null)
                     {
-                        int ia = IndexOfBone(BoneA[i]);
-                        int ib = IndexOfBone(BoneB[i]);
-                        if (ia < 0 || ib < 0 || ia >= p.Bones.Length || ib >= p.Bones.Length) continue;
-                        float ax, ay, bx2, by2;
-                        if (!Project(s, p.Bones[ia], sc, ox, oy, out ax, out ay)) continue;
-                        if (!Project(s, p.Bones[ib], sc, ox, oy, out bx2, out by2)) continue;
-                        g.DrawLine(pen, ax, ay, bx2, by2);
+                        for (int i = 0; i < BoneA.Length; i++)
+                        {
+                            int ia = IndexOfBone(BoneA[i]);
+                            int ib = IndexOfBone(BoneB[i]);
+                            if (ia < 0 || ib < 0 || ia >= p.Bones.Length || ib >= p.Bones.Length) continue;
+                            float ax, ay, bx2, by2;
+                            if (!Project(s, p.Bones[ia], sc, ox, oy, out ax, out ay)) continue;
+                            if (!Project(s, p.Bones[ib], sc, ox, oy, out bx2, out by2)) continue;
+                            g.DrawLine(pen, ax, ay, bx2, by2);
+                        }
+                    }
+                    else
+                    {
+                        // New CPlayerInfo3rd/CharacFX layout exposes only the world foot position,
+                        // so draw a screen-space stick figure between the projected head and feet.
+                        DrawStickSkeleton(g, pen, hx, hy, fx, fy, boxW, boxH);
                     }
                 }
             }
+        }
+
+        private static void DrawStickSkeleton(Graphics g, Pen pen, float hx, float hy, float fx, float fy, float boxW, float boxH)
+        {
+            float r = Math.Max(2f, boxH * 0.055f);
+            float cx, cy;
+            StickPoint(hx, hy, fx, fy, 0.06f, 0f, out cx, out cy);
+            g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+
+            float nx, ny, px, py;
+            StickPoint(hx, hy, fx, fy, 0.15f, 0f, out nx, out ny);
+            StickPoint(hx, hy, fx, fy, 0.52f, 0f, out px, out py);
+
+            float slx, sly, srx, sry, elx, ely, erx, ery, hlx, hly, hrx, hry;
+            StickPoint(hx, hy, fx, fy, 0.20f, -0.22f * boxW, out slx, out sly);
+            StickPoint(hx, hy, fx, fy, 0.20f, 0.22f * boxW, out srx, out sry);
+            StickPoint(hx, hy, fx, fy, 0.39f, -0.19f * boxW, out elx, out ely);
+            StickPoint(hx, hy, fx, fy, 0.39f, 0.19f * boxW, out erx, out ery);
+            StickPoint(hx, hy, fx, fy, 0.56f, -0.13f * boxW, out hlx, out hly);
+            StickPoint(hx, hy, fx, fy, 0.56f, 0.13f * boxW, out hrx, out hry);
+
+            float hplx, hply, hprx, hpry, klx, kly, krx, kry, flx, fly, frx, fry;
+            StickPoint(hx, hy, fx, fy, 0.53f, -0.11f * boxW, out hplx, out hply);
+            StickPoint(hx, hy, fx, fy, 0.53f, 0.11f * boxW, out hprx, out hpry);
+            StickPoint(hx, hy, fx, fy, 0.76f, -0.10f * boxW, out klx, out kly);
+            StickPoint(hx, hy, fx, fy, 0.76f, 0.10f * boxW, out krx, out kry);
+            StickPoint(hx, hy, fx, fy, 0.985f, -0.09f * boxW, out flx, out fly);
+            StickPoint(hx, hy, fx, fy, 0.985f, 0.09f * boxW, out frx, out fry);
+
+            g.DrawLine(pen, nx, ny, slx, sly);
+            g.DrawLine(pen, nx, ny, srx, sry);
+            g.DrawLine(pen, slx, sly, elx, ely); g.DrawLine(pen, elx, ely, hlx, hly);
+            g.DrawLine(pen, srx, sry, erx, ery); g.DrawLine(pen, erx, ery, hrx, hry);
+            g.DrawLine(pen, nx, ny, px, py);
+            g.DrawLine(pen, hplx, hply, hprx, hpry);
+            g.DrawLine(pen, hplx, hply, klx, kly); g.DrawLine(pen, klx, kly, flx, fly);
+            g.DrawLine(pen, hprx, hpry, krx, kry); g.DrawLine(pen, krx, kry, frx, fry);
+        }
+
+        // Point along the projected spine (t=0 head top, t=1 feet) with an optional screen-X offset.
+        private static void StickPoint(float hx, float hy, float fx, float fy, float t, float dx, out float x, out float y)
+        {
+            x = hx + (fx - hx) * t + dx;
+            y = hy + (fy - hy) * t;
         }
 
         private static int IndexOfBone(int id)

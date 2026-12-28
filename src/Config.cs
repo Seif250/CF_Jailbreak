@@ -39,6 +39,28 @@ namespace CFESP
         public int BoneStride = 0x40;
         public int BoneHead = 6;
 
+        // CPlayerInfo3rd* slot objects (shell + EntitySlots, one pointer per player). The class differs
+        // per player, so every field is read through the class vtable at these indices and the real
+        // byte offset is decoded at runtime from the small getter thunk (mov/lea [rcx+disp]).
+        public int VtName = 28;          // lea rax,[rcx+disp]  -> inline null-terminated name
+        public int VtHealth = 41;        // mov eax,[rcx+disp]  -> int hp
+        public int VtCharFx = 44;        // mov rax,[rcx+disp]  -> CharacFX*
+        public int VtTeam = 92;          // movzx eax,byte [rcx+disp] -> team (raw 0/1)
+        public int VtArmor = 21;         // mov eax,[rcx+disp]  -> int armor
+        public int ObjReadSize = 0x2800; // covers every field up to +0x2577 (3 pages)
+        // Kernel page-read rate control: every page read maps a one-shot slot through the driver,
+        // so the snapshot builder spreads metadata refreshes and caps total pages per tick.
+        public int MetaRefreshMs = 1000;      // active slot hp/team/armor/charfx refresh interval
+        public int InactiveRefreshMs = 4000;  // hp==0 slots refresh interval
+        public int MaxPagesPerTick = 64;      // hard kernel page-read budget per snapshot
+
+        // CharacFX
+        public int CharFxPos = 0x1E0;    // Vec3 world position (feet/root)
+        public float HeadHeight = 72f;   // head = foot + (0, HeadHeight, 0)
+        public float LocalMaxHoriz = 180f;   // camera-to-local-foot horizontal search radius
+        public float LocalMinAbove = -40f;   // eye.y - foot.y lower bound
+        public float LocalMaxAbove = 300f;   // eye.y - foot.y upper bound
+
         // pCharacterFx
         public int CharFxDead = 0x760;   // 0 disables the flag check (health-based death only)
         public bool UseDeadFlag = true;
@@ -60,6 +82,7 @@ namespace CFESP
         public int DataHz = 120;
         public int RenderFps = 60;
         public bool ShowStatus = false;   // keep off in real games: the panel prints diagnostics/hotkeys
+        public bool BorderlessFullscreen = true; // turn a bordered windowed game into borderless fullscreen
 
         // [esp]
         public bool Master = true;
@@ -71,10 +94,10 @@ namespace CFESP
         public bool Distance = true;
         public bool Tracelines = false;
         public bool HeadMarker = true;
-        public bool Skeleton = false;
-        public bool TeamFilter = false;   // true = hide teammates
+        public bool Skeleton = true;
+        public bool TeamFilter = true;   // true = hide teammates
         public float MaxDistance = 0f;    // metres, 0 = unlimited
-        public bool ShowAllies = true;
+        public bool ShowAllies = false;
 
         // [radar]
         public bool Radar = false;
@@ -82,7 +105,7 @@ namespace CFESP
         public int RadarSize = 150;
 
         // [aimbot]
-        public bool AimEnabled = false;
+        public bool AimEnabled = true;
         public int AimKey = 0x02;         // virtual-key code: 1=LMB, 2=RMB, 4=MMB, 5/6=Mouse4/5, or any VK
         public int AimSmooth = 3;         // 1 = fastest .. 20 = slowest
         public int AimTarget = 0;         // 0 = head, 1 = chest
@@ -147,6 +170,7 @@ namespace CFESP
                     if (key == "data_hz") DataHz = ParseInt(val, DataHz);
                     else if (key == "render_fps") RenderFps = ParseInt(val, RenderFps);
                     else if (key == "show_status") ShowStatus = ParseBool(val, ShowStatus);
+                    else if (key == "borderless_fullscreen") BorderlessFullscreen = ParseBool(val, BorderlessFullscreen);
                 }
                 else if (section == "esp")
                 {
@@ -213,6 +237,20 @@ namespace CFESP
                     else if (key == "bone_stride") Off.BoneStride = ParseHexInt(val, Off.BoneStride);
                     else if (key == "charfx_dead") Off.CharFxDead = ParseHexInt(val, Off.CharFxDead);
                     else if (key == "use_dead_flag") Off.UseDeadFlag = ParseBool(val, Off.UseDeadFlag);
+                    else if (key == "vt_name") Off.VtName = ParseInt(val, Off.VtName);
+                    else if (key == "vt_health") Off.VtHealth = ParseInt(val, Off.VtHealth);
+                    else if (key == "vt_charfx") Off.VtCharFx = ParseInt(val, Off.VtCharFx);
+                    else if (key == "vt_team") Off.VtTeam = ParseInt(val, Off.VtTeam);
+                    else if (key == "vt_armor") Off.VtArmor = ParseInt(val, Off.VtArmor);
+                    else if (key == "obj_read_size") Off.ObjReadSize = ParseHexInt(val, Off.ObjReadSize);
+                    else if (key == "meta_refresh_ms") Off.MetaRefreshMs = ParseInt(val, Off.MetaRefreshMs);
+                    else if (key == "inactive_refresh_ms") Off.InactiveRefreshMs = ParseInt(val, Off.InactiveRefreshMs);
+                    else if (key == "max_pages_per_tick") Off.MaxPagesPerTick = ParseInt(val, Off.MaxPagesPerTick);
+                    else if (key == "charfx_pos") Off.CharFxPos = ParseHexInt(val, Off.CharFxPos);
+                    else if (key == "head_height") Off.HeadHeight = ParseFloat(val, Off.HeadHeight);
+                    else if (key == "local_max_horiz") Off.LocalMaxHoriz = ParseFloat(val, Off.LocalMaxHoriz);
+                    else if (key == "local_min_above") Off.LocalMinAbove = ParseFloat(val, Off.LocalMinAbove);
+                    else if (key == "local_max_above") Off.LocalMaxAbove = ParseFloat(val, Off.LocalMaxAbove);
                     else if (key == "dp_view") Off.DpView = ParseHexInt(val, Off.DpView);
                     else if (key == "dp_proj") Off.DpProj = ParseHexInt(val, Off.DpProj);
                     else if (key == "dp_viewport") Off.DpViewport = ParseHexInt(val, Off.DpViewport);
@@ -227,6 +265,16 @@ namespace CFESP
             if (BoxThickness < 0.5f) BoxThickness = 0.5f;
             if (BoxThickness > 8f) BoxThickness = 8f;
             if (Off.MaxPlayers < 1 || Off.MaxPlayers > 64) Off.MaxPlayers = 24;
+            if (Off.ObjReadSize < 0x2400) Off.ObjReadSize = 0x2400;
+            if (Off.ObjReadSize > 0x8000) Off.ObjReadSize = 0x8000;
+            if (Off.MetaRefreshMs < 200) Off.MetaRefreshMs = 200;
+            if (Off.MetaRefreshMs > 60000) Off.MetaRefreshMs = 60000;
+            if (Off.InactiveRefreshMs < Off.MetaRefreshMs) Off.InactiveRefreshMs = Off.MetaRefreshMs;
+            if (Off.InactiveRefreshMs > 120000) Off.InactiveRefreshMs = 120000;
+            if (Off.MaxPagesPerTick < 16) Off.MaxPagesPerTick = 16;
+            if (Off.MaxPagesPerTick > 512) Off.MaxPagesPerTick = 512;
+            if (Off.HeadHeight < 20f) Off.HeadHeight = 20f;
+            if (Off.HeadHeight > 200f) Off.HeadHeight = 200f;
             if (RadarSize < 60) RadarSize = 60;
             if (RadarSize > 600) RadarSize = 600;
             if (RadarRange < 5f) RadarRange = 5f;
@@ -251,6 +299,7 @@ namespace CFESP
             sb.AppendLine("data_hz=" + DataHz.ToString(inv));
             sb.AppendLine("render_fps=" + RenderFps.ToString(inv));
             sb.AppendLine("show_status=" + B(ShowStatus));
+            sb.AppendLine("borderless_fullscreen=" + B(BorderlessFullscreen));
             sb.AppendLine();
             sb.AppendLine("[esp]");
             sb.AppendLine("master=" + B(Master));
@@ -291,7 +340,7 @@ namespace CFESP
             sb.AppendLine("fov=" + FovColor.ToString("X6"));
             sb.AppendLine();
             sb.AppendLine("[offsets]              # generic x64 CrossFire layout; change only for a new game build");
-            sb.AppendLine("shell_global_rva=0x" + Off.ShellGlobalRva.ToString("X") + "      # 0 = auto (scan for IClientShell.Default)");
+            sb.AppendLine("shell_global_rva=0x" + Off.ShellGlobalRva.ToString("X") + "      # 0 = auto (scan CShell_x64.dll for IClientShell.Default)");
             sb.AppendLine("drawprim_global_rva=0x" + Off.DrawprimGlobalRva.ToString("X") + "   # 0 = auto (scan for ILTDrawPrim.Default)");
             sb.AppendLine("entity_slots=0x" + Off.EntitySlots.ToString("X"));
             sb.AppendLine("clnt_base=0x" + Off.ClntBase.ToString("X"));
@@ -312,6 +361,20 @@ namespace CFESP
             sb.AppendLine("bone_stride=0x" + Off.BoneStride.ToString("X"));
             sb.AppendLine("charfx_dead=0x" + Off.CharFxDead.ToString("X") + "     # 0 disables the flag (health-based death only)");
             sb.AppendLine("use_dead_flag=" + B(Off.UseDeadFlag));
+            sb.AppendLine("vt_name=" + Off.VtName.ToString(inv));
+            sb.AppendLine("vt_health=" + Off.VtHealth.ToString(inv));
+            sb.AppendLine("vt_charfx=" + Off.VtCharFx.ToString(inv));
+            sb.AppendLine("vt_team=" + Off.VtTeam.ToString(inv));
+            sb.AppendLine("vt_armor=" + Off.VtArmor.ToString(inv));
+            sb.AppendLine("obj_read_size=0x" + Off.ObjReadSize.ToString("X"));
+            sb.AppendLine("meta_refresh_ms=" + Off.MetaRefreshMs.ToString(inv));
+            sb.AppendLine("inactive_refresh_ms=" + Off.InactiveRefreshMs.ToString(inv));
+            sb.AppendLine("max_pages_per_tick=" + Off.MaxPagesPerTick.ToString(inv));
+            sb.AppendLine("charfx_pos=0x" + Off.CharFxPos.ToString("X"));
+            sb.AppendLine("head_height=" + Off.HeadHeight.ToString("0.##", inv));
+            sb.AppendLine("local_max_horiz=" + Off.LocalMaxHoriz.ToString("0.##", inv));
+            sb.AppendLine("local_min_above=" + Off.LocalMinAbove.ToString("0.##", inv));
+            sb.AppendLine("local_max_above=" + Off.LocalMaxAbove.ToString("0.##", inv));
             sb.AppendLine("dp_view=0x" + Off.DpView.ToString("X"));
             sb.AppendLine("dp_proj=0x" + Off.DpProj.ToString("X"));
             sb.AppendLine("dp_viewport=0x" + Off.DpViewport.ToString("X"));
