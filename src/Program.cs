@@ -49,7 +49,7 @@ namespace CFESP
                 case 5: cfg.Tracelines = !cfg.Tracelines; Log.Info("hotkey: tracelines=" + cfg.Tracelines); break;
                 case 6: cfg.HeadMarker = !cfg.HeadMarker; Log.Info("hotkey: head_marker=" + cfg.HeadMarker); break;
                 case 7: cfg.Skeleton = !cfg.Skeleton; Log.Info("hotkey: skeleton=" + cfg.Skeleton); break;
-                case 8: cfg.TeamFilter = !cfg.TeamFilter; Log.Info("hotkey: team_filter=" + cfg.TeamFilter); break;
+                case 8: cfg.DrawFov = !cfg.DrawFov; Log.Info("hotkey: draw_fov=" + cfg.DrawFov); break;
                 case 9: cfg.Radar = !cfg.Radar; Log.Info("hotkey: radar=" + cfg.Radar); break;
                 case 10: cfg.ShowStatus = !cfg.ShowStatus; Log.Info("hotkey: show_status=" + cfg.ShowStatus); break;
             }
@@ -126,14 +126,14 @@ namespace CFESP
                 a.EnemyColor = 0x123456; a.Off.EntitySlots = 0x20; a.Tracelines = true;
                 a.AimEnabled = true; a.AimKey = 0x46; a.AimSmooth = 7; a.AimTarget = 1;
                 a.DrawFov = true; a.FovSize = 222; a.FovColor = 0x112233;
-                a.RecoilControl = true; a.RecoilStrength = 55;
+                a.RecoilMode = 1;
                 a.Save();
                 Config b = Config.Load(ini);
                 Check("config round-trip", !b.Boxes && b.BoxStyle == 2 && b.Radar && Math.Abs(b.MaxDistance - 42.5f) < 0.001f
                     && b.EnemyColor == 0x123456 && b.Off.EntitySlots == 0x20 && b.Tracelines, "boxes=" + b.Boxes + " style=" + b.BoxStyle);
                 Check("aimbot config round-trip", b.AimEnabled && b.AimKey == 0x46 && b.AimSmooth == 7 && b.AimTarget == 1
-                    && b.DrawFov && b.FovSize == 222 && b.FovColor == 0x112233 && b.RecoilControl && b.RecoilStrength == 55,
-                    "key=" + Renderer.KeyName(b.AimKey) + " smooth=" + b.AimSmooth + " fov=" + b.FovSize + " recoil=" + b.RecoilStrength);
+                    && b.DrawFov && b.FovSize == 222 && b.FovColor == 0x112233 && b.RecoilMode == 1,
+                    "key=" + Renderer.KeyName(b.AimKey) + " smooth=" + b.AimSmooth + " fov=" + b.FovSize + " recoilMode=" + b.RecoilMode);
                 Check("aim key names", Renderer.KeyName(0x01) == "Mouse 1" && Renderer.KeyName(0x02) == "Mouse 2"
                     && Renderer.KeyName(0x46) == "F" && Config.ParseKey("lmb", 0) == 0x01 && Config.ParseKey("mouse5", 0) == 0x06, null);
 
@@ -145,7 +145,7 @@ namespace CFESP
                     && o.ObjAbs == 0x1BC && o.ObjBones == 0x2978 && o.CharFxDead == 0x760 && o.DpView == 0x2C70
                     && o.DpProj == 0x2CB0 && o.DpViewport == 0x2CF0
                     && o.VtName == 28 && o.VtHealth == 41 && o.VtCharFx == 44 && o.VtTeam == 92 && o.VtArmor == 21
-                    && o.CharFxPos == 0x1E0 && Math.Abs(o.HeadHeight - 72f) < 0.01f, null);
+                    && o.CharFxPos == 0x1E0 && Math.Abs(o.HeadHeight - 72f) < 0.01f && Math.Abs(o.EyeHeight - 64f) < 0.01f, null);
             }
             finally
             {

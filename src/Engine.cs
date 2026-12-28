@@ -14,6 +14,8 @@ namespace CFESP
         public int Team;
         public int Health = 100;
         public bool IsAlly;
+        public bool IsEnemy;        // true only when the player is confirmed to be on the other team
+        public bool IsAlive { get { return Health > 0; } }
         public Vec3 Head;
         public Vec3 Foot;
         public Vec3 Abs;
@@ -32,6 +34,8 @@ namespace CFESP
         public int LocalId;
         public Vec3 LocalAbs;
         public bool LocalAlive;
+        public bool HasEye;
+        public Vec3 Eye;             // camera eye position (world)
         public bool DrawPrimValid;
         public Mat4 View;
         public Mat4 Proj;
@@ -68,6 +72,7 @@ namespace CFESP
         private Dictionary<ulong, SlotLayout> _layoutCache = new Dictionary<ulong, SlotLayout>();
         private readonly byte[] _workBuf = new byte[0x8000];
         private readonly byte[] _posBuf = new byte[12];
+        private readonly byte[] _hpBuf = new byte[4];
         private readonly byte[] _vt8 = new byte[8];
         private readonly byte[] _dpBuf = new byte[0x98];
         private readonly byte[] _shellBuf = new byte[0x1000];
@@ -75,9 +80,11 @@ namespace CFESP
         private readonly SlotCache[] _slots = new SlotCache[64];
         private readonly ulong[] _slotPtrs = new ulong[64];
         private int _metaCursor;
+        private long _tickCounter;
         private long _pagesThisTick;
         private long _readsLogTick;
         private long _readsLogBase;
+        private volatile bool _gameExited;
 
         // Diagnostics visible to the UI / self-test.
         public string ShellGlobalDesc = "-";
@@ -96,6 +103,7 @@ namespace CFESP
         public Snapshot Current { get { return _current; } }
         public string Status { get { return _status; } }
         public int Pid { get { return _pid; } }
+        public bool GameExited { get { return _gameExited; } }
         public bool GlobalsResolved { get { return _globalsResolved; } }
         public ModuleInfo ShellModule { get { return _shellMod; } }
         public ModuleInfo ExeModule { get { return _exeMod; } }
@@ -160,6 +168,7 @@ namespace CFESP
                         _playerDiagDumped = false;
                         _readsLogTick = 0;
                         _readsLogBase = 0;
+                        _gameExited = false;
                         nextResolve = 0;
                     }
 
@@ -206,7 +215,7 @@ namespace CFESP
                         _current = new Snapshot();
                     }
 
-                    // If the process died, reopen next iteration.
+                    // If the process died, release the kernel backend and tell the overlay to quit too.
                     if (_pid != 0 && _mem.FindProcessIdByName("crossfire.exe") == 0)
                     {
                         // Game closed: unload the driver again so nothing is left active while waiting.
@@ -218,7 +227,12 @@ namespace CFESP
                         _shellGlobalVa = 0;
                         _drawprimGlobalVa = 0;
                         _layoutCache.Clear();
-                        SetStatus("waiting for crossfire.exe");
+                        ResetSlots();
+                        _current = new Snapshot();
+                        SetStatus("crossfire.exe closed; exiting");
+                        Log.Info("crossfire.exe exited; overlay will close");
+                        _gameExited = true;
+                        break;
                     }
                 }
                 catch (Exception ex)
@@ -1778,6 +1792,39 @@ namespace CFESP
             }
         }
 
+        // Reads only the 4-byte HP field (1 page) every snapshot so dead players disappear
+        // immediately from both ESP and aimbot, and health bars stay accurate.
+        private void ReadSlotHp(SlotCache sc)
+        {
+            if (sc.Layout.HpOff < 0) return;
+            if (!ReadTick(sc.Ptr + (ulong)sc.Layout.HpOff, _hpBuf, 0, 4))
+            {
+                return;
+            }
+            int hp = BitConverter.ToInt32(_hpBuf, 0);
+            if (hp < 0) hp = 0;
+            bool wasAlive = sc.Hp > 0;
+            sc.Hp = hp;
+            if (hp <= 0)
+            {
+                // Keep Poison so a dead local player can still be identified for team colours/spectating.
+                sc.PosTrack = false;
+                sc.HasFoot = false;
+                sc.FootReadOk = false;
+            }
+            else if (!wasAlive)
+            {
+                // Respawned: CharacFX pointer and metadata may be new, force a fresh load next tick.
+                sc.MetaLoaded = false;
+                sc.MetaTick = 0;
+                sc.Chr = 0;
+                sc.HasFoot = false;
+                sc.Poison = false;
+                sc.PosTrack = false;
+                sc.FootReadOk = false;
+            }
+        }
+
         private Snapshot BuildSnapshot()
         {
             Snapshot s = new Snapshot();
@@ -1814,6 +1861,18 @@ namespace CFESP
                     }
                 }
             }
+
+            // Camera eye from the view matrix (row-vector inverse convention). Used for the local
+            // fallback and for distances/radar when the local model has no world transform.
+            Vec3 eye = new Vec3(0, 0, 0);
+            bool hasEye = false;
+            if (s.DrawPrimValid)
+            {
+                Vec3 e;
+                if (CameraFromView(s.View, 1, out e) && IsPlausiblePos(e)) { eye = e; hasEye = true; }
+            }
+            s.HasEye = hasEye;
+            s.Eye = eye;
 
             // --- player slot pointer table (shell + EntitySlots, one pointer per player)
             int hdr = _off.EntitySlots + nSlots * 8;
@@ -1859,6 +1918,19 @@ namespace CFESP
                 LoadSlotMeta(sc, p, now, changed);
                 loads++;
                 _metaCursor = (i + 1) % nSlots;
+            }
+
+            // --- live HP poll: active slots every tick (dead players vanish immediately); dead slots
+            //     only every 4th tick so respawns are picked up quickly without wasting reads.
+            _tickCounter++;
+            bool pollDead = (_tickCounter & 3) == 0;
+            for (int i = 0; i < nSlots; i++)
+            {
+                SlotCache sc = _slots[i];
+                if (sc == null || !sc.MetaLoaded || !sc.LayoutOk || !IsUserPointer(sc.Ptr)) continue;
+                if (sc.Hp <= 0 && !pollDead) continue;
+                if (_pagesThisTick + 1 > budget) break;
+                ReadSlotHp(sc);
             }
 
             // --- world position (CharacFX posA) of active slots
@@ -1943,8 +2015,7 @@ namespace CFESP
             if (poisonCount == 1) { local = poisonLocal; localBy = 1; }
             if (local == null)
             {
-                Vec3 eye;
-                if (CameraFromView(s.View, 1, out eye))
+                if (hasEye)
                 {
                     float best = float.MaxValue;
                     for (int i = 0; i < nSlots; i++)
@@ -1967,7 +2038,9 @@ namespace CFESP
                 s.LocalId = local.Index;
                 s.LocalTeam = local.TeamRaw + 1;
                 s.LocalAlive = local.Hp > 0;
-                s.LocalAbs = localHasFoot ? local.Foot : new Vec3(float.NaN, float.NaN, float.NaN);
+                if (localHasFoot) s.LocalAbs = local.Foot;
+                else if (hasEye) s.LocalAbs = new Vec3(eye.X, eye.Y - _off.EyeHeight, eye.Z);
+                else s.LocalAbs = new Vec3(float.NaN, float.NaN, float.NaN);
             }
             else
             {
@@ -1995,6 +2068,7 @@ namespace CFESP
                     + " c2(col,T12)=" + (ok2 ? VStr(c2) : "x") + " c3(row,T3)=" + (ok3 ? VStr(c3) : "x"));
                 Log.Info("diag match active=" + activeCount + " withFoot=" + withFoot + " poison=" + poisonCount
                     + " local=" + (local == null ? -1 : local.Index) + " by=" + localBy + " localHasFoot=" + (localHasFoot ? 1 : 0)
+                    + " eye=" + (hasEye ? VStr(eye) : "x") + " localAbs=" + VStr(s.LocalAbs)
                     + " pages=" + _pagesThisTick + " reads=" + _mem.KernelPageReads);
                 for (int i = 0; i < nSlots; i++)
                 {
@@ -2024,23 +2098,33 @@ namespace CFESP
                 }
             }
 
-            // --- renderable players (dead players have hp<=0 and are never listed)
+            // --- renderable players: alive, known enemies of the local player only.
+            //     Teammates, the local player and dead players are never listed.
+            bool haveLocalTeam = s.LocalValid;
             for (int i = 0; i < nSlots; i++)
             {
                 SlotCache sc = _slots[i];
                 if (sc == null || !sc.MetaLoaded || sc.Hp <= 0 || !IsUserPointer(sc.Chr)) continue;
                 if (sc == local) continue;
                 if (!sc.HasFoot) continue;
+                if (!haveLocalTeam) continue;
+                int team = sc.TeamRaw + 1;
+                if (team == s.LocalTeam) continue; // teammate: no ESP, no aim
                 PlayerSnap p = new PlayerSnap();
                 p.ClientId = sc.Index;
-                p.Team = sc.TeamRaw + 1;
+                p.Team = team;
                 p.Health = sc.Hp;
-                p.IsAlly = s.LocalValid && p.Team == s.LocalTeam;
+                p.IsAlly = false;
+                p.IsEnemy = true;
                 p.Name = sc.Name.Length > 0 ? sc.Name : ("Player" + sc.Index);
                 p.Foot = sc.Foot;
                 p.Abs = sc.Foot;
                 p.Head = new Vec3(sc.Foot.X, sc.Foot.Y + _off.HeadHeight, sc.Foot.Z);
-                p.Distance = localHasFoot ? Vec3.Distance(sc.Foot, s.LocalAbs) / 100f : 0f;
+                float dist = 0f;
+                // Game world units are inches (player height 72 = 6 ft), so 1 unit = 0.0254 m.
+                if (s.LocalAbs.IsFinite) dist = Vec3.Distance(sc.Foot, s.LocalAbs) * 0.0254f;
+                else if (hasEye) dist = Vec3.Distance(sc.Foot, eye) * 0.0254f;
+                p.Distance = dist;
                 s.Players.Add(p);
             }
 

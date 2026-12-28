@@ -80,9 +80,16 @@ namespace CFESP
         {
             if (s == null || !s.InGame || !s.DrawPrimValid || s.Players == null) return;
             if (width < 8 || height < 8) return;
+            if (!s.LocalAlive)
+            {
+                ResetAim();
+                _recoilAcc = 0;
+                _lastRecoilTick = 0;
+                return;
+            }
 
-            // --- recoil compensation (mouse-based; applied while the fire button is held)
-            if (cfg.RecoilControl) DoRecoil(cfg);
+            // --- recoil compensation: 0 = off, 1 = light (gentle downward nudge while firing)
+            if (cfg.RecoilMode == 1) DoLightRecoil();
             else { _recoilAcc = 0; _lastRecoilTick = 0; }
 
             // --- aimbot
@@ -115,17 +122,16 @@ namespace CFESP
             for (int i = 0; i < s.Players.Count; i++)
             {
                 PlayerSnap p = s.Players[i];
-                if (p.IsAlly) continue; // never aim at teammates
+                // Only living enemies can be targeted: never teammates, never dead players.
+                if (!p.IsEnemy || p.IsAlly || p.Health <= 0) continue;
 
-                Vec3 world = p.Head;
-                if (cfg.AimTarget == 1)
-                {
-                    // chest point: 30% down from head toward the feet
-                    world = new Vec3(
-                        p.Head.X + (p.Foot.X - p.Head.X) * 0.30f,
-                        p.Head.Y + (p.Foot.Y - p.Head.Y) * 0.30f,
-                        p.Head.Z + (p.Foot.Z - p.Head.Z) * 0.30f);
-                }
+                // p.Head is the top of the head. Aim at the head centre (93% of height) or the
+                // chest (68% of height) measured from the feet.
+                float t = cfg.AimTarget == 1 ? 0.68f : 0.93f;
+                Vec3 world = new Vec3(
+                    p.Foot.X + (p.Head.X - p.Foot.X) * t,
+                    p.Foot.Y + (p.Head.Y - p.Foot.Y) * t,
+                    p.Foot.Z + (p.Head.Z - p.Foot.Z) * t);
 
                 float px, py, pz;
                 if (!W2S.Project(world, s.View, s.Proj, s.Vp, out px, out py, out pz)) continue;
@@ -185,9 +191,9 @@ namespace CFESP
             AimTicks++;
         }
 
-        private static void DoRecoil(Config cfg)
+        private static void DoLightRecoil()
         {
-            if (cfg.RecoilStrength <= 0 || !Down(VK_LBUTTON))
+            if (!Down(VK_LBUTTON))
             {
                 _recoilAcc = 0;
                 _lastRecoilTick = 0;
@@ -198,8 +204,8 @@ namespace CFESP
             _lastRecoilTick = now;
             if (dt <= 0 || dt > 0.1) dt = 0.016;
 
-            // At 100% about 30 px/s downward (modest compensation), scaled by recoil_strength.
-            double pxPerSec = 30.0 * (cfg.RecoilStrength / 100.0);
+            // Light mode: only ~12 px/s downward while firing (no tuning needed; keep it subtle).
+            const double pxPerSec = 12.0;
             _recoilAcc += pxPerSec * dt;
             int dy = (int)Math.Floor(_recoilAcc);
             if (dy > 0)

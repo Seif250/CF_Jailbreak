@@ -56,7 +56,8 @@ namespace CFESP
 
         // CharacFX
         public int CharFxPos = 0x1E0;    // Vec3 world position (feet/root)
-        public float HeadHeight = 72f;   // head = foot + (0, HeadHeight, 0)
+        public float HeadHeight = 72f;   // head top = foot + (0, HeadHeight, 0)
+        public float EyeHeight = 64f;    // camera eye above feet (used when local foot is unavailable)
         public float LocalMaxHoriz = 180f;   // camera-to-local-foot horizontal search radius
         public float LocalMinAbove = -40f;   // eye.y - foot.y lower bound
         public float LocalMaxAbove = 300f;   // eye.y - foot.y upper bound
@@ -79,12 +80,11 @@ namespace CFESP
         public string Path = "CFESP.ini";
 
         // [general]
-        public int DataHz = 120;
+        public int DataHz = 15;
         public int RenderFps = 60;
         public bool ShowStatus = false;   // keep off in real games: the panel prints diagnostics/hotkeys
-        public bool BorderlessFullscreen = true; // turn a bordered windowed game into borderless fullscreen
 
-        // [esp]
+        // [esp]  (ESP is strictly enemies-only; dead players and teammates are never drawn)
         public bool Master = true;
         public bool Boxes = true;
         public int BoxStyle = 1;          // 0 = full box, 1 = corner box, 2 = filled box
@@ -93,11 +93,9 @@ namespace CFESP
         public bool Health = true;
         public bool Distance = true;
         public bool Tracelines = false;
-        public bool HeadMarker = true;
+        public bool HeadMarker = false;
         public bool Skeleton = true;
-        public bool TeamFilter = true;   // true = hide teammates
         public float MaxDistance = 0f;    // metres, 0 = unlimited
-        public bool ShowAllies = false;
 
         // [radar]
         public bool Radar = false;
@@ -106,13 +104,12 @@ namespace CFESP
 
         // [aimbot]
         public bool AimEnabled = true;
-        public int AimKey = 0x02;         // virtual-key code: 1=LMB, 2=RMB, 4=MMB, 5/6=Mouse4/5, or any VK
+        public int AimKey = 0x05;         // virtual-key code: 1=LMB, 2=RMB, 4=MMB, 5/6=Mouse4/5, or any VK
         public int AimSmooth = 3;         // 1 = fastest .. 20 = slowest
         public int AimTarget = 0;         // 0 = head, 1 = chest
         public bool DrawFov = true;
-        public int FovSize = 150;         // radius in client pixels around screen centre
-        public bool RecoilControl = false;
-        public int RecoilStrength = 35;   // 0..100 %
+        public int FovSize = 75;          // radius in client pixels around screen centre
+        public int RecoilMode = 0;        // 0 = off, 1 = light (gentle downward nudge while firing)
 
         // [colors] 0xRRGGBB
         public int EnemyColor = 0xFF4040;
@@ -170,7 +167,6 @@ namespace CFESP
                     if (key == "data_hz") DataHz = ParseInt(val, DataHz);
                     else if (key == "render_fps") RenderFps = ParseInt(val, RenderFps);
                     else if (key == "show_status") ShowStatus = ParseBool(val, ShowStatus);
-                    else if (key == "borderless_fullscreen") BorderlessFullscreen = ParseBool(val, BorderlessFullscreen);
                 }
                 else if (section == "esp")
                 {
@@ -184,9 +180,7 @@ namespace CFESP
                     else if (key == "tracelines") Tracelines = ParseBool(val, Tracelines);
                     else if (key == "head_marker") HeadMarker = ParseBool(val, HeadMarker);
                     else if (key == "skeleton") Skeleton = ParseBool(val, Skeleton);
-                    else if (key == "team_filter") TeamFilter = ParseBool(val, TeamFilter);
                     else if (key == "max_distance") MaxDistance = ParseFloat(val, MaxDistance);
-                    else if (key == "show_allies") ShowAllies = ParseBool(val, ShowAllies);
                 }
                 else if (section == "radar")
                 {
@@ -202,8 +196,8 @@ namespace CFESP
                     else if (key == "aim_target") AimTarget = ParseTarget(val, AimTarget);
                     else if (key == "draw_fov") DrawFov = ParseBool(val, DrawFov);
                     else if (key == "fov_size") FovSize = ParseInt(val, FovSize);
-                    else if (key == "recoil_control") RecoilControl = ParseBool(val, RecoilControl);
-                    else if (key == "recoil_strength") RecoilStrength = ParseInt(val, RecoilStrength);
+                    else if (key == "recoil_mode") RecoilMode = ParseRecoilMode(val, RecoilMode);
+                    else if (key == "recoil_control") RecoilMode = ParseBool(val, RecoilMode != 0) ? 1 : 0;
                 }
                 else if (section == "colors")
                 {
@@ -248,6 +242,7 @@ namespace CFESP
                     else if (key == "max_pages_per_tick") Off.MaxPagesPerTick = ParseInt(val, Off.MaxPagesPerTick);
                     else if (key == "charfx_pos") Off.CharFxPos = ParseHexInt(val, Off.CharFxPos);
                     else if (key == "head_height") Off.HeadHeight = ParseFloat(val, Off.HeadHeight);
+                    else if (key == "eye_height") Off.EyeHeight = ParseFloat(val, Off.EyeHeight);
                     else if (key == "local_max_horiz") Off.LocalMaxHoriz = ParseFloat(val, Off.LocalMaxHoriz);
                     else if (key == "local_min_above") Off.LocalMinAbove = ParseFloat(val, Off.LocalMinAbove);
                     else if (key == "local_max_above") Off.LocalMaxAbove = ParseFloat(val, Off.LocalMaxAbove);
@@ -275,6 +270,8 @@ namespace CFESP
             if (Off.MaxPagesPerTick > 512) Off.MaxPagesPerTick = 512;
             if (Off.HeadHeight < 20f) Off.HeadHeight = 20f;
             if (Off.HeadHeight > 200f) Off.HeadHeight = 200f;
+            if (Off.EyeHeight < 20f) Off.EyeHeight = 20f;
+            if (Off.EyeHeight > 200f) Off.EyeHeight = 200f;
             if (RadarSize < 60) RadarSize = 60;
             if (RadarSize > 600) RadarSize = 600;
             if (RadarRange < 5f) RadarRange = 5f;
@@ -284,8 +281,7 @@ namespace CFESP
             if (AimTarget < 0 || AimTarget > 1) AimTarget = 0;
             if (FovSize < 20) FovSize = 20;
             if (FovSize > 2000) FovSize = 2000;
-            if (RecoilStrength < 0) RecoilStrength = 0;
-            if (RecoilStrength > 100) RecoilStrength = 100;
+            if (RecoilMode < 0 || RecoilMode > 1) RecoilMode = 0;
         }
 
         public void Save()
@@ -299,9 +295,8 @@ namespace CFESP
             sb.AppendLine("data_hz=" + DataHz.ToString(inv));
             sb.AppendLine("render_fps=" + RenderFps.ToString(inv));
             sb.AppendLine("show_status=" + B(ShowStatus));
-            sb.AppendLine("borderless_fullscreen=" + B(BorderlessFullscreen));
             sb.AppendLine();
-            sb.AppendLine("[esp]");
+            sb.AppendLine("[esp]            # enemies only: teammates and dead players are never drawn");
             sb.AppendLine("master=" + B(Master));
             sb.AppendLine("boxes=" + B(Boxes));
             sb.AppendLine("box_style=" + BoxStyle.ToString(inv) + "        # 0=full 1=corner 2=filled");
@@ -312,9 +307,7 @@ namespace CFESP
             sb.AppendLine("tracelines=" + B(Tracelines));
             sb.AppendLine("head_marker=" + B(HeadMarker));
             sb.AppendLine("skeleton=" + B(Skeleton));
-            sb.AppendLine("team_filter=" + B(TeamFilter) + "      # 1 = hide teammates");
             sb.AppendLine("max_distance=" + MaxDistance.ToString("0.##", inv) + "   # metres, 0 = unlimited");
-            sb.AppendLine("show_allies=" + B(ShowAllies));
             sb.AppendLine();
             sb.AppendLine("[radar]");
             sb.AppendLine("radar=" + B(Radar));
@@ -328,8 +321,7 @@ namespace CFESP
             sb.AppendLine("aim_target=" + AimTarget.ToString(inv) + "        # 0=head 1=chest");
             sb.AppendLine("draw_fov=" + B(DrawFov));
             sb.AppendLine("fov_size=" + FovSize.ToString(inv) + "          # circle radius in client pixels");
-            sb.AppendLine("recoil_control=" + B(RecoilControl) + "    # mouse-based recoil compensation while firing");
-            sb.AppendLine("recoil_strength=" + RecoilStrength.ToString(inv) + "   # 0..100 %");
+            sb.AppendLine("recoil_mode=" + RecoilMode.ToString(inv) + "       # 0=off 1=light (gentle mouse nudge while firing)");
             sb.AppendLine();
             sb.AppendLine("[colors]               # RRGGBB");
             sb.AppendLine("enemy=" + EnemyColor.ToString("X6"));
@@ -372,6 +364,7 @@ namespace CFESP
             sb.AppendLine("max_pages_per_tick=" + Off.MaxPagesPerTick.ToString(inv));
             sb.AppendLine("charfx_pos=0x" + Off.CharFxPos.ToString("X"));
             sb.AppendLine("head_height=" + Off.HeadHeight.ToString("0.##", inv));
+            sb.AppendLine("eye_height=" + Off.EyeHeight.ToString("0.##", inv));
             sb.AppendLine("local_max_horiz=" + Off.LocalMaxHoriz.ToString("0.##", inv));
             sb.AppendLine("local_min_above=" + Off.LocalMinAbove.ToString("0.##", inv));
             sb.AppendLine("local_max_above=" + Off.LocalMaxAbove.ToString("0.##", inv));
@@ -480,6 +473,14 @@ namespace CFESP
             s = s.Trim().ToLowerInvariant();
             if (s == "head" || s == "0") return 0;
             if (s == "chest" || s == "body" || s == "1") return 1;
+            return ParseInt(s, def);
+        }
+
+        private static int ParseRecoilMode(string s, int def)
+        {
+            s = s.Trim().ToLowerInvariant();
+            if (s == "off" || s == "none" || s == "0" || s == "false") return 0;
+            if (s == "light" || s == "low" || s == "1" || s == "true") return 1;
             return ParseInt(s, def);
         }
     }

@@ -113,40 +113,41 @@ namespace CFESP
 
         private static void DrawPlayer(Graphics g, int width, int height, Snapshot s, PlayerSnap p, Config cfg, float sc, float ox, float oy)
         {
-            if (p.Health <= 0) return; // dead players never get a box/skeleton
-            if (p.IsAlly && cfg.TeamFilter) return;
-            if (p.IsAlly && !cfg.ShowAllies) return;
+            // Only living enemies are ever drawn; teammates and dead players get nothing (no box,
+            // no skeleton, no name, no marker).
+            if (p.Health <= 0 || !p.IsEnemy || p.IsAlly) return;
             if (cfg.MaxDistance > 0f && p.Distance > 0f && p.Distance > cfg.MaxDistance) return;
 
             float hx, hy, fx, fy;
             if (!Project(s, p.Head, sc, ox, oy, out hx, out hy)) return;
             if (!Project(s, p.Foot, sc, ox, oy, out fx, out fy)) return;
 
-            float boxH = Math.Abs(fy - hy) * 1.15f;
-            if (boxH < 4f || boxH > height * 4f) return;
-            float boxW = boxH * 0.6f;
-            float x = hx - boxW * 0.5f;
-            float y = hy - boxH * 0.15f;
+            // Tight, natural box around the projected head-top and feet.
+            float span = Math.Abs(fy - hy);
+            if (span < 3f) return;
+            float boxH = span * 1.06f;
+            if (boxH > height * 4f) return;
+            float boxW = boxH * 0.46f;
+            float boxCx = (hx + fx) * 0.5f;
+            float x = boxCx - boxW * 0.5f;
+            float y = Math.Min(hy, fy) - boxH * 0.03f;
             if (x > width + 200f || x + boxW < -200f || y > height + 200f || y + boxH < -200f) return;
 
-            int rgb = p.IsAlly ? cfg.AllyColor : cfg.EnemyColor;
+            int rgb = cfg.EnemyColor;
             Color col = C(rgb, 255);
 
-            float scaleFactor = 1.5f - (p.Distance / 50f);
-            if (scaleFactor < 0.6f) scaleFactor = 0.6f;
-            if (scaleFactor > 1.2f) scaleFactor = 1.2f;
+            float scaleFactor = 1.25f - (p.Distance / 90f);
+            if (scaleFactor < 0.72f) scaleFactor = 0.72f;
+            if (scaleFactor > 1.1f) scaleFactor = 1.1f;
             float thick = Math.Max(1f, cfg.BoxThickness * scaleFactor);
 
             if (cfg.Tracelines)
             {
-                if (!p.IsAlly || cfg.ShowAllies)
+                float bottomX = width * 0.5f;
+                float bottomY = height - 1f;
+                using (Pen pen = new Pen(C(cfg.LineColor, 170), 1.1f))
                 {
-                    float bottomX = width * 0.5f;
-                    float bottomY = height - 1f;
-                    using (Pen pen = new Pen(C(cfg.LineColor, 190), 1.2f))
-                    {
-                        g.DrawLine(pen, bottomX, bottomY, x + boxW * 0.5f, y + boxH * 0.5f);
-                    }
+                    g.DrawLine(pen, bottomX, bottomY, x + boxW * 0.5f, y + boxH * 0.5f);
                 }
             }
 
@@ -188,11 +189,11 @@ namespace CFESP
                 float pct = p.Health / 100f;
                 if (pct < 0f) pct = 0f;
                 if (pct > 1f) pct = 1f;
-                float bw = 4f;
-                float bx = x - bw - 4f;
+                float bw = 3.5f;
+                float bx = x - bw - 3f;
                 float bh = boxH * pct;
                 float by = y + boxH - bh;
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(150, 40, 40, 40)))
+                using (SolidBrush bg = new SolidBrush(Color.FromArgb(140, 30, 30, 30)))
                 {
                     g.FillRectangle(bg, bx, y, bw, boxH);
                 }
@@ -200,7 +201,7 @@ namespace CFESP
                 {
                     g.FillRectangle(fg, bx, by, bw, bh);
                 }
-                using (Pen outline = new Pen(Color.FromArgb(220, 255, 255, 255), 1f))
+                using (Pen outline = new Pen(Color.FromArgb(200, 255, 255, 255), 1f))
                 {
                     g.DrawRectangle(outline, bx, y, bw, boxH);
                 }
@@ -235,16 +236,21 @@ namespace CFESP
 
             if (cfg.HeadMarker)
             {
+                // Head centre = 93% of the body height from the feet (the box top is head top).
+                float mhx = fx + (hx - fx) * 0.93f;
+                float mhy = fy + (hy - fy) * 0.93f;
                 using (SolidBrush brush = new SolidBrush(C(cfg.HeadColor, 255)))
                 {
-                    g.FillEllipse(brush, hx - 3f, hy - 3f, 6f, 6f);
+                    g.FillEllipse(brush, mhx - 2.2f, mhy - 2.2f, 4.4f, 4.4f);
                 }
             }
 
             if (cfg.Skeleton)
             {
-                using (Pen pen = new Pen(col, 1.4f))
+                using (Pen pen = new Pen(col, 1.35f))
                 {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
                     if (p.HasBones && p.Bones != null)
                     {
                         for (int i = 0; i < BoneA.Length; i++)
@@ -260,56 +266,101 @@ namespace CFESP
                     }
                     else
                     {
-                        // New CPlayerInfo3rd/CharacFX layout exposes only the world foot position,
-                        // so draw a screen-space stick figure between the projected head and feet.
-                        DrawStickSkeleton(g, pen, hx, hy, fx, fy, boxW, boxH);
+                        DrawBodySkeleton(g, pen, s, p, sc, ox, oy);
                     }
                 }
             }
         }
 
-        private static void DrawStickSkeleton(Graphics g, Pen pen, float hx, float hy, float fx, float fy, float boxW, float boxH)
+        // Stick skeleton built in world space from the enemy's foot and head-top, facing the camera.
+        // Every joint is a real world point (foot + up*height + cameraRight*width) that goes through
+        // the same world-to-screen projection as the ESP, so the figure stays glued to the body
+        // at any distance and perspective.
+        private static void DrawBodySkeleton(Graphics g, Pen pen, Snapshot s, PlayerSnap p, float sc, float ox, float oy)
         {
-            float r = Math.Max(2f, boxH * 0.055f);
-            float cx, cy;
-            StickPoint(hx, hy, fx, fy, 0.06f, 0f, out cx, out cy);
-            g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+            Vec3 foot = p.Foot;
+            float h = p.Head.Y - p.Foot.Y;
+            if (h < 5f || h > 400f) return;
 
-            float nx, ny, px, py;
-            StickPoint(hx, hy, fx, fy, 0.15f, 0f, out nx, out ny);
-            StickPoint(hx, hy, fx, fy, 0.52f, 0f, out px, out py);
+            // Camera right on the horizontal plane: perpendicular to the eye->player direction.
+            // This is a billboard basis, so the skeleton always faces the camera and stays glued
+            // to the body even far from screen centre.
+            Vec3 right;
+            if (s.HasEye && s.Eye.IsFinite)
+            {
+                float dx = foot.X - s.Eye.X, dz = foot.Z - s.Eye.Z;
+                float dl = (float)Math.Sqrt(dx * dx + dz * dz);
+                if (dl < 1e-3f || float.IsNaN(dl) || float.IsInfinity(dl)) right = new Vec3(1f, 0f, 0f);
+                else right = new Vec3(dz / dl, 0f, -dx / dl);
+            }
+            else
+            {
+                right = new Vec3(s.View.M0, s.View.M4, s.View.M8);
+                float rl = right.Length();
+                if (rl < 1e-4f || float.IsNaN(rl) || float.IsInfinity(rl)) right = new Vec3(1f, 0f, 0f);
+                else right = right * (1f / rl);
+            }
 
+            // Joints: (height fraction from feet, sideways fraction of height).
+            float cx, cy, topx, topy, botx, boty;
+            if (!Joint(s, foot, right, h, 0.93f, 0f, sc, ox, oy, out cx, out cy)) return;
+            if (!Joint(s, foot, right, h, 1.00f, 0f, sc, ox, oy, out topx, out topy)) return;
+            if (!Joint(s, foot, right, h, 0.855f, 0f, sc, ox, oy, out botx, out boty)) return;
+
+            // Head circle: vertical radius from head-top/neck projection.
+            float headR = Math.Max(1.5f, Math.Abs(topy - boty) * 0.46f);
+            g.DrawEllipse(pen, cx - headR, cy - headR, headR * 2f, headR * 2f);
+
+            float nx, ny;
+            if (!Joint(s, foot, right, h, 0.855f, 0f, sc, ox, oy, out nx, out ny)) return;
+            float pelX, pelY;
+            if (!Joint(s, foot, right, h, 0.52f, 0f, sc, ox, oy, out pelX, out pelY)) return;
+
+            // Spine (neck -> pelvis).
+            g.DrawLine(pen, nx, ny, pelX, pelY);
+
+            // Arms.
             float slx, sly, srx, sry, elx, ely, erx, ery, hlx, hly, hrx, hry;
-            StickPoint(hx, hy, fx, fy, 0.20f, -0.22f * boxW, out slx, out sly);
-            StickPoint(hx, hy, fx, fy, 0.20f, 0.22f * boxW, out srx, out sry);
-            StickPoint(hx, hy, fx, fy, 0.39f, -0.19f * boxW, out elx, out ely);
-            StickPoint(hx, hy, fx, fy, 0.39f, 0.19f * boxW, out erx, out ery);
-            StickPoint(hx, hy, fx, fy, 0.56f, -0.13f * boxW, out hlx, out hly);
-            StickPoint(hx, hy, fx, fy, 0.56f, 0.13f * boxW, out hrx, out hry);
+            if (Joint(s, foot, right, h, 0.82f, -0.115f, sc, ox, oy, out slx, out sly)
+                && Joint(s, foot, right, h, 0.82f, 0.115f, sc, ox, oy, out srx, out sry)
+                && Joint(s, foot, right, h, 0.63f, -0.135f, sc, ox, oy, out elx, out ely)
+                && Joint(s, foot, right, h, 0.63f, 0.135f, sc, ox, oy, out erx, out ery)
+                && Joint(s, foot, right, h, 0.46f, -0.115f, sc, ox, oy, out hlx, out hly)
+                && Joint(s, foot, right, h, 0.46f, 0.115f, sc, ox, oy, out hrx, out hry))
+            {
+                // Shoulder line through neck.
+                g.DrawLine(pen, slx, sly, nx, ny);
+                g.DrawLine(pen, nx, ny, srx, sry);
+                g.DrawLine(pen, slx, sly, elx, ely);
+                g.DrawLine(pen, elx, ely, hlx, hly);
+                g.DrawLine(pen, srx, sry, erx, ery);
+                g.DrawLine(pen, erx, ery, hrx, hry);
+            }
 
-            float hplx, hply, hprx, hpry, klx, kly, krx, kry, flx, fly, frx, fry;
-            StickPoint(hx, hy, fx, fy, 0.53f, -0.11f * boxW, out hplx, out hply);
-            StickPoint(hx, hy, fx, fy, 0.53f, 0.11f * boxW, out hprx, out hpry);
-            StickPoint(hx, hy, fx, fy, 0.76f, -0.10f * boxW, out klx, out kly);
-            StickPoint(hx, hy, fx, fy, 0.76f, 0.10f * boxW, out krx, out kry);
-            StickPoint(hx, hy, fx, fy, 0.985f, -0.09f * boxW, out flx, out fly);
-            StickPoint(hx, hy, fx, fy, 0.985f, 0.09f * boxW, out frx, out fry);
-
-            g.DrawLine(pen, nx, ny, slx, sly);
-            g.DrawLine(pen, nx, ny, srx, sry);
-            g.DrawLine(pen, slx, sly, elx, ely); g.DrawLine(pen, elx, ely, hlx, hly);
-            g.DrawLine(pen, srx, sry, erx, ery); g.DrawLine(pen, erx, ery, hrx, hry);
-            g.DrawLine(pen, nx, ny, px, py);
-            g.DrawLine(pen, hplx, hply, hprx, hpry);
-            g.DrawLine(pen, hplx, hply, klx, kly); g.DrawLine(pen, klx, kly, flx, fly);
-            g.DrawLine(pen, hprx, hpry, krx, kry); g.DrawLine(pen, krx, kry, frx, fry);
+            // Legs.
+            float lhx, lhy, rhx, rhy, lkx, lky, rkx, rky, lfx, lfy, rfx, rfy;
+            if (Joint(s, foot, right, h, 0.52f, -0.06f, sc, ox, oy, out lhx, out lhy)
+                && Joint(s, foot, right, h, 0.52f, 0.06f, sc, ox, oy, out rhx, out rhy)
+                && Joint(s, foot, right, h, 0.27f, -0.062f, sc, ox, oy, out lkx, out lky)
+                && Joint(s, foot, right, h, 0.27f, 0.062f, sc, ox, oy, out rkx, out rky)
+                && Joint(s, foot, right, h, 0.035f, -0.06f, sc, ox, oy, out lfx, out lfy)
+                && Joint(s, foot, right, h, 0.035f, 0.06f, sc, ox, oy, out rfx, out rfy))
+            {
+                g.DrawLine(pen, lhx, lhy, rhx, rhy);
+                g.DrawLine(pen, lhx, lhy, lkx, lky);
+                g.DrawLine(pen, lkx, lky, lfx, lfy);
+                g.DrawLine(pen, rhx, rhy, rkx, rky);
+                g.DrawLine(pen, rkx, rky, rfx, rfy);
+            }
         }
 
-        // Point along the projected spine (t=0 head top, t=1 feet) with an optional screen-X offset.
-        private static void StickPoint(float hx, float hy, float fx, float fy, float t, float dx, out float x, out float y)
+        private static bool Joint(Snapshot s, Vec3 foot, Vec3 right, float height, float upFrac, float sideFrac, float sc, float ox, float oy, out float x, out float y)
         {
-            x = hx + (fx - hx) * t + dx;
-            y = hy + (fy - hy) * t;
+            Vec3 w = new Vec3(
+                foot.X + right.X * (sideFrac * height),
+                foot.Y + upFrac * height,
+                foot.Z + right.Z * (sideFrac * height));
+            return Project(s, w, sc, ox, oy, out x, out y);
         }
 
         private static int IndexOfBone(int id)
@@ -352,17 +403,17 @@ namespace CFESP
             for (int i = 0; i < s.Players.Count; i++)
             {
                 PlayerSnap p = s.Players[i];
-                if (p.IsAlly && cfg.TeamFilter) continue;
-                if (p.IsAlly && !cfg.ShowAllies) continue;
-                float dx = p.Abs.X - s.LocalAbs.X; // +X = east/right
-                float dy = p.Abs.Y - s.LocalAbs.Y; // +Y = north/up on the radar
-                float metres = (float)Math.Sqrt(dx * dx + dy * dy) / 100f;
+                if (p.Health <= 0 || !p.IsEnemy) continue;
+                // Ground plane is X/Z (Y is up in the game world).
+                float dx = p.Abs.X - s.LocalAbs.X; // +X = right on the radar
+                float dz = p.Abs.Z - s.LocalAbs.Z; // +Z = up on the radar
+                float metres = (float)Math.Sqrt(dx * dx + dz * dz) * 0.0254f;
                 if (metres > range) continue;
-                float px = cx + (dx / (range * 100f)) * half;
-                float py = cy - (dy / (range * 100f)) * half;
-                using (SolidBrush dot = new SolidBrush(C(p.IsAlly ? cfg.AllyColor : cfg.EnemyColor, 255)))
+                float px = cx + (dx * 0.0254f / range) * half;
+                float py = cy - (dz * 0.0254f / range) * half;
+                using (SolidBrush dot = new SolidBrush(C(cfg.EnemyColor, 255)))
                 {
-                    g.FillEllipse(dot, px - 2.5f, py - 2.5f, 5f, 5f);
+                    g.FillEllipse(dot, px - 2.2f, py - 2.2f, 4.4f, 4.4f);
                 }
             }
         }
@@ -381,12 +432,12 @@ namespace CFESP
                 lines.Add("view: " + s.Vp.Width + "x" + s.Vp.Height + " @ " + s.Vp.X + "," + s.Vp.Y + (demo ? "   [DEMO DATA]" : ""));
             }
             lines.Add("F1 master  F2 box  F3 name  F4 hp  F5 dist  F6 line");
-            lines.Add("F7 head  F8 bones  F9 team-filter  F10 radar  F11 status  F12 save");
+            lines.Add("F7 head  F8 bones  F9 fov-circle  F10 radar  F11 status  F12 save");
             lines.Add("ESP: " + Toggle(cfg.Master) + "  box " + Toggle(cfg.Boxes) + "  name " + Toggle(cfg.Names) + "  hp " + Toggle(cfg.Health)
                 + "  dist " + Toggle(cfg.Distance) + "  line " + Toggle(cfg.Tracelines) + "  head " + Toggle(cfg.HeadMarker)
-                + "  bones " + Toggle(cfg.Skeleton) + "  team-filter " + Toggle(cfg.TeamFilter) + "  radar " + Toggle(cfg.Radar));
+                + "  bones " + Toggle(cfg.Skeleton) + "  radar " + Toggle(cfg.Radar) + "  enemies only");
             lines.Add("AIM: " + Toggle(cfg.AimEnabled) + " key " + KeyName(cfg.AimKey) + " smooth " + cfg.AimSmooth
-                + "  fov " + Toggle(cfg.DrawFov) + " " + cfg.FovSize + "px  recoil " + Toggle(cfg.RecoilControl) + " " + cfg.RecoilStrength + "%");
+                + "  fov " + Toggle(cfg.DrawFov) + " " + cfg.FovSize + "px  recoil " + (cfg.RecoilMode == 1 ? "light" : "off"));
             if (!string.IsNullOrEmpty(extraLine)) lines.Add(extraLine);
 
             float y = 8f;

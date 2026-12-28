@@ -37,6 +37,8 @@ namespace CFESP
             s.LocalTeam = 1;
             s.LocalId = 1;
             s.LocalAlive = true;
+            s.HasEye = true;
+            s.Eye = new Vec3(0f, 170f, -620f);
 
             Vec3 eye = new Vec3(0f, 170f, -620f);
             Vec3 look = new Vec3(0f, 115f, 0f);
@@ -62,13 +64,14 @@ namespace CFESP
                 p.ClientId = i + 2;
                 p.Team = b.Team;
                 p.IsAlly = b.Team == s.LocalTeam;
+                p.IsEnemy = !p.IsAlly;
                 p.Health = (int)Math.Round(100f * (0.55f + 0.45f * Math.Sin(t * 0.8 + b.HealthPhase) * 0.5f + 0.225f));
                 if (p.Health < 5) p.Health = 5;
                 if (p.Health > 100) p.Health = 100;
                 p.Foot = foot;
                 p.Abs = foot;
                 p.Head = new Vec3(foot.X, foot.Y + 180f, foot.Z);
-                p.Distance = Vec3.Distance(p.Abs, eye) / 100f;
+                p.Distance = Vec3.Distance(p.Abs, eye) * 0.0254f;
 
                 Vec3[] bones = new Vec3[Engine.BoneOrder.Length];
                 for (int k = 0; k < bones.Length; k++)

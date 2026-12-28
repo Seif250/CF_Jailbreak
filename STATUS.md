@@ -1,39 +1,41 @@
-﻿# 2026-12-29 update: new CPlayerInfo3rd layout, read-rate limiter, skeleton/fullscreen
-
-* **New player layout (CPlayerInfo3rd)**: shell + 0x10 holds 24 object pointers; the per-class field
-  offsets (name, hp, CharacFX*, team, armor) are decoded at runtime from the vtable getter thunks
-  (`lea/mov rax|eax,[rcx+disp]`, `movzx eax,byte [rcx+disp]`) and cached per vtable.
-  CharacFX world foot position is at +0x1E0.
-* **Read-rate limiter (important)**: the previous live build did ~90 kernel page reads per tick at
-  60 Hz (each page read = slot commit + PTE IOCTL + copy + decommit) and froze the desktop after
-  ~3 minutes. The snapshot builder now:
-  - reads only the 4 KB pages that hold needed fields (not the whole 0x2800-byte object),
-  - refreshes active metadata (hp/team/armor/CharacFX) round-robin at ~1 slot per tick (default
-    1000 ms TTL) and inactive slots every 4000 ms,
-  - hard-caps page reads per snapshot (`max_pages_per_tick=64`, typical tick ~15-20 pages),
-  - recommends `data_hz=15` (default in dist ini),
-  - logs `pagesTick` and `readsPerSec` in the 5-second state line.
-* **Local player**: the local CharacFX posA holds the sentinel triple `0xFF000000` (first-person
-  model has no world transform); it is selected as local when exactly one active slot has it.
-  Camera-eye fallback uses the corrected row-vector inverse `-T * R^-1`. `LocalAbs` is NaN while the
-  local foot is unknown (radar and distance hide instead of showing bogus numbers).
-* **Diagnostics**: one-shot `diag view` / `diag proj` raw floats, `diag vp`, four camera-eye
-  conventions (c0..c3) with per-slot horizontal/vertical distances and W2S screen projections.
-* **Skeleton**: new layout exposes no bones, so a screen-space stick figure is drawn between the
-  projected head and feet; bone lines are still used when a snapshot has bones (demo/old layout).
-* **Dead players**: slots with hp <= 0 are never added to the snapshot and the renderer also skips
-  `Health <= 0`; boxes/skeletons disappear on death.
-* **Defaults requested**: `skeleton=1`, `team_filter=1`, `show_allies=0`, `aim_enabled=1`,
-  `recoil_control=1`; names and health bars remain independent toggles (F3/F4 or picker).
-* **Fullscreen**: overlay client-rect tracking + topmost re-assert; `borderless_fullscreen=1`
-  converts a bordered windowed game window to borderless fullscreen on its monitor.
-
-NOTE: this update has NOT been live-verified in a match yet (build + self-test pass only). The next
-live run must be checked against `diag view`/`diag cam` output before trusting ESP placement.
-# Status and research notes (2026-12-28)
+# Status and research notes (2026-12-29)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Latest pushed commit before this update: `68298fd` (2026-12-27, dark picker / FOV circle / aimbot / recoil).
+Previous pushed commit: `719f2bf` (2026-12-28, CPlayerInfo3rd runtime layout, low-rate kernel reads, stick skeleton, enemy-only defaults, fullscreen overlay).
+
+## 2026-12-29 update: user-requested fixes (window, enemies-only, bone/body, recoil, auto-exit, picker, launcher)
+
+What changed on top of `719f2bf`:
+
+* **Game window is never modified.** Removed `BorderlessFullscreen` / `Overlay.EnsureBorderless`
+  (no more `SetWindowLongPtr`/`SetWindowPos` on `crossfire.exe`). The overlay only follows the
+  game's client rectangle, so borderless/windowed modes work as the game sets them.
+* **Strict enemies-only ESP + aim.** `PlayerSnap` now carries `IsEnemy`/`IsAlive`. The engine only
+  lists alive, non-local players whose team differs from the local player's; if the local team is
+  unknown nothing is listed. Renderer, radar and aimbot re-check `IsEnemy && !IsAlly && Health > 0`,
+  so teammates get no box/name/health/distance/traceline/head marker/skeleton and are never aimed at.
+* **Dead players disappear.** New `ReadSlotHp` polls the 4-byte HP field of active slots every tick
+  (dead slots every 4th tick); dead slots clear position state and are excluded from the snapshot,
+  and respawned slots reload metadata. Aimbot also requires `LocalAlive`.
+* **Body-aligned skeleton + natural sizes.** Stick skeleton joints are now real world points
+  (`foot + up*h + cameraRight*width`, billboard basis from eye→player horizontal direction) passed
+  through the same W2S projection, with anatomical proportions (head top 1.0, neck 0.855, shoulders
+  0.82, elbows 0.63, hands 0.46, pelvis 0.52, knees 0.27, feet 0.035). Box = head-top→feet span with
+  small padding, width 0.46×height; smaller fonts, bars, dots, thinner lines. Head marker & aim head
+  point use head centre (0.93 h); chest 0.68 h.
+* **World units.** Game world units are inches (player height 72 = 6 ft): distances and radar now use
+  `0.0254 m/unit` (was `/100`); radar uses the ground plane X/Z (was X/Y).
+* **Recoil: Off / Light only.** `RecoilMode` (0/1) replaces `RecoilControl`+`RecoilStrength`; Light
+  nudges the mouse 12 px/s down only while fire is held and game is foreground. Old INI keys still
+  parse (`recoil_control` maps to Off/Light).
+* **Auto-exit on game close.** `Engine` sets `GameExited` when `crossfire.exe` disappears; the
+  overlay loop breaks, the worker stops, DriverHost unloads and AppHost exits (no leftovers).
+* **Picker + launcher.** Wider 820×620 dark settings window with a short plain-language description
+  under every option; removed teammate toggles/ally colour/recoil slider, added Off/Light selector.
+  F9 is now FOV-circle toggle. `run.cmd` is a one-click launcher (auto-build if missing, friendly
+  elevation prompt, builds/launches with clear messages).
+* Build and `--selftest` pass (`ALL TESTS PASSED`). Live in-match verification of the new skeleton,
+  distances and camera/W2S is still pending (needs a match with a disposable account).
 
 ## 2026-12-28 incident: first live attach → game crashed when RTSS was killed
 
@@ -268,4 +270,3 @@ Known 26200 constants: `PsInitialSystemProcess 0xfc7af0`, `ActiveProcessHead 0xf
 * `.gitignore` excludes `dist/`, `bin/`, `obj/`, `*.exe`, `*.pdb`, `*.log`, `driver/`, `*.sys`.
 * Do not commit `driver\drv.sys` (signed third-party driver binary), `dist\`, logs or crash dumps.
 * `tools\` keeps the research probes for reference; none are loaded by `AppHost.exe`.
-

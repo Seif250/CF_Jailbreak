@@ -320,11 +320,11 @@ namespace CFESP
         private Button _navVisuals, _navAimbot, _navColors;
 
         private ToggleSwitch _tMaster, _tBoxes, _tNames, _tHealth, _tDistance, _tTraces, _tHead, _tSkeleton;
-        private ToggleSwitch _tTeamFilter, _tAllies, _tRadar, _tStatus;
-        private ToggleSwitch _tAimEnabled, _tDrawFov, _tRecoil;
-        private Button _bBoxStyle, _bAimTarget, _bAimKey;
-        private DarkSlider _sSmooth, _sFovSize, _sRecoilStrength;
-        private ColorSwatch _swEnemy, _swAlly, _swName, _swLine, _swHead, _swFov;
+        private ToggleSwitch _tRadar, _tStatus;
+        private ToggleSwitch _tAimEnabled, _tDrawFov;
+        private Button _bBoxStyle, _bAimTarget, _bAimKey, _bRecoilMode;
+        private DarkSlider _sSmooth, _sFovSize;
+        private ColorSwatch _swEnemy, _swName, _swLine, _swHead, _swFov;
 
         public PickerForm(Config cfg)
         {
@@ -337,7 +337,7 @@ namespace CFESP
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             TopMost = true;
-            ClientSize = new Size(760, 560);
+            ClientSize = new Size(820, 620);
             BackColor = UiTheme.Bg;
             ForeColor = UiTheme.Text;
             Font = new Font("Segoe UI", 9f);
@@ -367,7 +367,7 @@ namespace CFESP
         {
             Panel side = new Panel();
             side.BackColor = UiTheme.Sidebar;
-            side.SetBounds(0, 0, 190, 560);
+            side.SetBounds(0, 0, 190, 620);
             side.MouseDown += DragMove;
             Controls.Add(side);
 
@@ -403,15 +403,15 @@ namespace CFESP
             _navColors.Click += delegate { SelectPage(2); };
             side.Controls.Add(_navColors);
 
-            Label hint = NewLabel("In game: F1\u2013F11 toggle ESP, F12 saves, hold END to quit.\r\n\r\nAimbot and recoil run only while the game is the foreground window.", 8f, FontStyle.Regular, UiTheme.Muted, 22, 362, 148, 92);
+            Label hint = NewLabel("Enemies only: teammates and dead players never get ESP or aim.\r\n\r\nIn game: F1\u2013F11 toggle options, F12 saves, hold END to quit.\r\n\r\nThe tool closes by itself when CrossFire closes.", 8f, FontStyle.Regular, UiTheme.Muted, 22, 360, 148, 120);
             side.Controls.Add(hint);
 
-            Button done = NewFlatButton("Done", UiTheme.Accent, Color.FromArgb(20, 22, 28), 22, 474, 146, 38);
+            Button done = NewFlatButton("Done - start", UiTheme.Accent, Color.FromArgb(20, 22, 28), 22, 530, 146, 38);
             done.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             done.Click += delegate { DialogResult = DialogResult.OK; Close(); };
             side.Controls.Add(done);
 
-            Button exit = NewFlatButton("Exit", UiTheme.Off, UiTheme.Text, 22, 518, 146, 30);
+            Button exit = NewFlatButton("Exit", UiTheme.Off, UiTheme.Text, 22, 574, 146, 30);
             exit.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             side.Controls.Add(exit);
         }
@@ -481,19 +481,26 @@ namespace CFESP
             return card;
         }
 
-        private ToggleSwitch AddToggleRow(Panel card, string label, bool value, int y)
+        private static Label NewDesc(string text, int x, int y, int w, int h)
+        {
+            Label l = NewLabel(text, 7.8f, FontStyle.Regular, UiTheme.Muted, x, y, w, h);
+            return l;
+        }
+
+        private ToggleSwitch AddToggleRow(Panel card, string label, string desc, bool value, int y)
         {
             int w = card.Width - 32;
             Label l = NewLabel(label, 9f, FontStyle.Regular, UiTheme.Text, 16, y + 1, w - 52, 20);
             card.Controls.Add(l);
+            if (desc != null) card.Controls.Add(NewDesc(desc, 16, y + 19, w - 46, 16));
             ToggleSwitch t = new ToggleSwitch();
             t.Checked = value;
-            t.SetBounds(16 + w - 42, y, 42, 20);
+            t.SetBounds(16 + w - 42, y + 2, 42, 20);
             card.Controls.Add(t);
             return t;
         }
 
-        private DarkSlider AddSliderRow(Panel card, string label, int min, int max, int value, int y)
+        private DarkSlider AddSliderRow(Panel card, string label, string desc, int min, int max, int value, int y)
         {
             int w = card.Width - 32;
             Label l = NewLabel(label, 9f, FontStyle.Regular, UiTheme.Text, 16, y, w - 50, 18);
@@ -508,15 +515,17 @@ namespace CFESP
             s.SetBounds(16, y + 19, w, 22);
             s.ValueChanged += delegate { val.Text = s.Value.ToString(); };
             card.Controls.Add(s);
+            if (desc != null) card.Controls.Add(NewDesc(desc, 16, y + 42, w, 16));
             return s;
         }
 
-        private Button AddCycleRow(Panel card, string label, string[] options, int selected, int y)
+        private Button AddCycleRow(Panel card, string label, string desc, string[] options, int selected, int y)
         {
             int w = card.Width - 32;
-            Label l = NewLabel(label, 9f, FontStyle.Regular, UiTheme.Text, 16, y + 4, w - 136, 20);
+            Label l = NewLabel(label, 9f, FontStyle.Regular, UiTheme.Text, 16, y, w - 106, 20);
             card.Controls.Add(l);
-            Button b = NewFlatButton(options[selected], UiTheme.Off, UiTheme.Text, 16 + w - 130, y, 130, 28);
+            if (desc != null) card.Controls.Add(NewDesc(desc, 16, y + 18, w, 26));
+            Button b = NewFlatButton(options[selected], UiTheme.Off, UiTheme.Text, 16 + w - 100, y - 2, 100, 28);
             b.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
             int state = selected;
             string[] opts = options;
@@ -531,11 +540,12 @@ namespace CFESP
             return b;
         }
 
-        private ColorSwatch AddColorRow(Panel card, string label, int rgb, int y)
+        private ColorSwatch AddColorRow(Panel card, string label, string desc, int rgb, int y)
         {
             int w = card.Width - 32;
             Label l = NewLabel(label, 9f, FontStyle.Regular, UiTheme.Text, 16, y + 2, w - 70, 20);
             card.Controls.Add(l);
+            if (desc != null) card.Controls.Add(NewDesc(desc, 16, y + 19, w - 50, 16));
             ColorSwatch sw = new ColorSwatch();
             sw.Rgb = rgb;
             sw.SetBounds(16 + w - 58, y, 58, 24);
@@ -547,10 +557,10 @@ namespace CFESP
         {
             Panel page = new Panel();
             page.BackColor = UiTheme.Bg;
-            page.SetBounds(190, 0, 570, 560);
-            Label t = NewLabel(title, 15f, FontStyle.Bold, UiTheme.Text, 22, 18, 400, 30);
+            page.SetBounds(190, 0, 630, 620);
+            Label t = NewLabel(title, 15f, FontStyle.Bold, UiTheme.Text, 22, 18, 420, 30);
             page.Controls.Add(t);
-            Label s = NewLabel(subtitle, 8.5f, FontStyle.Regular, UiTheme.Muted, 23, 50, 520, 20);
+            Label s = NewLabel(subtitle, 8.5f, FontStyle.Regular, UiTheme.Muted, 23, 50, 580, 20);
             page.Controls.Add(s);
             Controls.Add(page);
             return page;
@@ -562,42 +572,41 @@ namespace CFESP
 
         private void BuildVisualsPage()
         {
-            _pageVisuals = NewPage("Visuals", "ESP drawing options. Changes apply when you press Done.");
+            _pageVisuals = NewPage("Visuals", "ESP is enemies only: teammates and dead players are never drawn. Changes apply when you press Done.");
 
-            Panel c1 = NewCard(_pageVisuals, "Player ESP", 22, 84, 258, 352);
-            _tMaster = AddToggleRow(c1, "Master switch", _cfg.Master, 50);
-            _tBoxes = AddToggleRow(c1, "Boxes", _cfg.Boxes, 82);
-            _tNames = AddToggleRow(c1, "Names", _cfg.Names, 114);
-            _tHealth = AddToggleRow(c1, "Health bars", _cfg.Health, 146);
-            _tDistance = AddToggleRow(c1, "Distance", _cfg.Distance, 178);
-            _tTraces = AddToggleRow(c1, "Tracelines", _cfg.Tracelines, 210);
-            _tHead = AddToggleRow(c1, "Head marker", _cfg.HeadMarker, 242);
-            _tSkeleton = AddToggleRow(c1, "Skeleton", _cfg.Skeleton, 274);
+            Panel c1 = NewCard(_pageVisuals, "Enemy ESP", 22, 84, 285, 470);
+            _tMaster = AddToggleRow(c1, "Master switch", "Turn all ESP drawing on or off", _cfg.Master, 50);
+            _tBoxes = AddToggleRow(c1, "Boxes", "Rectangle around each enemy", _cfg.Boxes, 100);
+            _tNames = AddToggleRow(c1, "Names", "Show the enemy name", _cfg.Names, 150);
+            _tHealth = AddToggleRow(c1, "Health bar", "Health bar beside the box", _cfg.Health, 200);
+            _tDistance = AddToggleRow(c1, "Distance", "Distance to the enemy in metres", _cfg.Distance, 250);
+            _tTraces = AddToggleRow(c1, "Tracelines", "Line from screen bottom to the enemy", _cfg.Tracelines, 300);
+            _tHead = AddToggleRow(c1, "Head marker", "Small dot on the enemy head", _cfg.HeadMarker, 350);
+            _tSkeleton = AddToggleRow(c1, "Skeleton", "Body skeleton that follows the enemy", _cfg.Skeleton, 400);
 
-            Panel c2 = NewCard(_pageVisuals, "Extra", 294, 84, 258, 352);
-            _tTeamFilter = AddToggleRow(c2, "Hide teammates", _cfg.TeamFilter, 50);
-            _tAllies = AddToggleRow(c2, "Show allies", _cfg.ShowAllies, 82);
-            _tRadar = AddToggleRow(c2, "Radar", _cfg.Radar, 114);
-            _tStatus = AddToggleRow(c2, "Show status text", _cfg.ShowStatus, 146);
-            _bBoxStyle = AddCycleRow(c2, "Box style", new string[] { "Full box", "Corner box", "Filled box" }, _cfg.BoxStyle, 184);
-            Label tip = NewLabel("Status text prints diagnostics on screen; keep it off in real matches. F11 toggles it in game.", 8f, FontStyle.Regular, UiTheme.Muted, 16, 236, c2.Width - 32, 60);
+            Panel c2 = NewCard(_pageVisuals, "Extra", 322, 84, 285, 320);
+            _tRadar = AddToggleRow(c2, "Radar", "Small corner radar, enemies only", _cfg.Radar, 50);
+            _tStatus = AddToggleRow(c2, "Status text", "On-screen info panel (keep off in games)", _cfg.ShowStatus, 100);
+            _bBoxStyle = AddCycleRow(c2, "Box style", "Choose how the box looks", new string[] { "Full box", "Corner box", "Filled box" }, _cfg.BoxStyle, 158);
+            Label tip = NewDesc("F9 toggles the FOV circle, F11 toggles status text, F12 saves settings. Hold END about one second to quit.", 16, 214, c2.Width - 32, 60);
             c2.Controls.Add(tip);
 
-            Label foot = NewLabel("F1 master   F2 boxes   F3 names   F4 health   F5 distance   F6 lines   F7 head   F8 bones   F9 team filter   F10 radar   F11 status   F12 save", 7.8f, FontStyle.Regular, UiTheme.Muted, 23, 456, 530, 34);
+            Label foot = NewLabel("F1 master   F2 boxes   F3 names   F4 health   F5 distance   F6 lines   F7 head   F8 bones   F9 FOV   F10 radar   F11 status   F12 save", 7.6f, FontStyle.Regular, UiTheme.Muted, 23, 574, 590, 20);
             _pageVisuals.Controls.Add(foot);
         }
 
         private void BuildAimbotPage()
         {
-            _pageAimbot = NewPage("Aimbot", "Hold the aim key to pull the mouse toward the nearest enemy inside the FOV circle.");
+            _pageAimbot = NewPage("Aimbot", "Hold the aim key to pull the mouse toward a living enemy inside the FOV circle. Teammates and dead players are ignored.");
 
-            Panel c1 = NewCard(_pageAimbot, "AimBot", 22, 84, 258, 376);
-            _tAimEnabled = AddToggleRow(c1, "Enable aimbot", _cfg.AimEnabled, 50);
-            _bAimTarget = AddCycleRow(c1, "Target", new string[] { "Head", "Chest" }, _cfg.AimTarget, 86);
+            Panel c1 = NewCard(_pageAimbot, "AimBot", 22, 84, 285, 460);
+            _tAimEnabled = AddToggleRow(c1, "Enable aimbot", "Pull the mouse toward enemies while held", _cfg.AimEnabled, 50);
+            _bAimTarget = AddCycleRow(c1, "Target", "Where on the body to aim", new string[] { "Head", "Chest" }, _cfg.AimTarget, 102);
 
-            Label kl = NewLabel("Aim key", 9f, FontStyle.Regular, UiTheme.Text, 16, 132, 90, 20);
+            Label kl = NewLabel("Aim key", 9f, FontStyle.Regular, UiTheme.Text, 16, 154, 120, 20);
             c1.Controls.Add(kl);
-            _bAimKey = NewFlatButton("", UiTheme.Off, UiTheme.Text, 16 + (c1.Width - 32) - 136, 126, 136, 28);
+            c1.Controls.Add(NewDesc("Hold this key or mouse button to aim", 16, 172, c1.Width - 32, 16));
+            _bAimKey = NewFlatButton("", UiTheme.Off, UiTheme.Text, 16 + (c1.Width - 32) - 110, 152, 110, 28);
             _bAimKey.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
             _bAimKey.Text = Renderer.KeyName(_aimKey);
             _bAimKey.Click += delegate
@@ -610,17 +619,16 @@ namespace CFESP
             };
             c1.Controls.Add(_bAimKey);
 
-            _sSmooth = AddSliderRow(c1, "Smooth", 1, 20, _cfg.AimSmooth, 170);
-            _tDrawFov = AddToggleRow(c1, "Draw FOV circle", _cfg.DrawFov, 244);
-            _sFovSize = AddSliderRow(c1, "FOV size (px)", 20, 600, _cfg.FovSize, 280);
+            _sSmooth = AddSliderRow(c1, "Smooth", "1 = fast and snappy, 20 = slow and soft", 1, 20, _cfg.AimSmooth, 208);
+            _tDrawFov = AddToggleRow(c1, "Draw FOV circle", "Circle around the screen centre", _cfg.DrawFov, 286);
+            _sFovSize = AddSliderRow(c1, "FOV size (pixels)", "Only enemies inside this circle are targeted", 20, 600, _cfg.FovSize, 340);
 
-            Panel c2 = NewCard(_pageAimbot, "Other settings", 294, 84, 258, 376);
-            _tRecoil = AddToggleRow(c2, "Recoil control", _cfg.RecoilControl, 50);
-            _sRecoilStrength = AddSliderRow(c2, "Recoil strength %", 0, 100, _cfg.RecoilStrength, 86);
-            Label info = NewLabel("Recoil control nudges the mouse down slightly while the fire button is held. It is mouse-based only: no game memory is written.\r\n\r\nAim smoothing: 1 = fastest, 20 = slowest. The FOV circle is drawn around the screen centre and uses the same radius as the aimbot.", 8.2f, FontStyle.Regular, UiTheme.Muted, 16, 142, c2.Width - 32, 150);
+            Panel c2 = NewCard(_pageAimbot, "Recoil", 322, 84, 285, 250);
+            _bRecoilMode = AddCycleRow(c2, "Recoil compensation", "Off = no help; Light = gentle pull down while firing", new string[] { "Off", "Light" }, _cfg.RecoilMode, 50);
+            Label info = NewDesc("Off: the gun behaves normally, nothing moves the mouse.\r\n\r\nLight: while you hold the fire button, the mouse is nudged down slightly (about 12 pixels per second) to soften recoil. It is mouse-based only: no game memory is written.", 16, 112, c2.Width - 32, 120);
             c2.Controls.Add(info);
 
-            Label foot = NewLabel("Aim key can be any keyboard key or mouse button (Mouse 1 = left button).", 8f, FontStyle.Regular, UiTheme.Muted, 23, 476, 530, 24);
+            Label foot = NewLabel("The aim key can be any keyboard key or mouse button (Mouse 1 = left button). Aimbot and recoil work only while the game is the foreground window.", 7.8f, FontStyle.Regular, UiTheme.Muted, 23, 574, 590, 20);
             _pageAimbot.Controls.Add(foot);
         }
 
@@ -628,28 +636,26 @@ namespace CFESP
         {
             _pageColors = NewPage("Colors", "Click a swatch to pick a colour. Values are saved to apphost.ini.");
 
-            Panel c1 = NewCard(_pageColors, "ESP colors", 22, 84, 258, 300);
-            _swEnemy = AddColorRow(c1, "Enemy", _cfg.EnemyColor, 52);
-            _swAlly = AddColorRow(c1, "Ally", _cfg.AllyColor, 88);
-            _swName = AddColorRow(c1, "Name", _cfg.NameColor, 124);
-            _swLine = AddColorRow(c1, "Traceline", _cfg.LineColor, 160);
-            _swHead = AddColorRow(c1, "Head marker", _cfg.HeadColor, 196);
+            Panel c1 = NewCard(_pageColors, "Enemy ESP colors", 22, 84, 285, 330);
+            _swEnemy = AddColorRow(c1, "Enemy", "Box, skeleton and markers", _cfg.EnemyColor, 52);
+            _swName = AddColorRow(c1, "Name", "Enemy name text", _cfg.NameColor, 102);
+            _swLine = AddColorRow(c1, "Traceline", "Line to the enemy", _cfg.LineColor, 152);
+            _swHead = AddColorRow(c1, "Head marker", "Head dot colour", _cfg.HeadColor, 202);
 
-            Panel c2 = NewCard(_pageColors, "Aim colors", 294, 84, 258, 300);
-            _swFov = AddColorRow(c2, "FOV circle", _cfg.FovColor, 52);
-            Button reset = NewFlatButton("Reset colours", UiTheme.Off, UiTheme.Text, 16, 104, 140, 30);
+            Panel c2 = NewCard(_pageColors, "Aim colors", 322, 84, 285, 250);
+            _swFov = AddColorRow(c2, "FOV circle", "Circle around the screen centre", _cfg.FovColor, 52);
+            Button reset = NewFlatButton("Reset colours", UiTheme.Off, UiTheme.Text, 16, 106, 140, 30);
             reset.Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
             reset.Click += delegate
             {
                 _swEnemy.Rgb = 0xFF4040;
-                _swAlly.Rgb = 0x50DC78;
                 _swName.Rgb = 0xFFFFFF;
                 _swLine.Rgb = 0xFFFFFF;
                 _swHead.Rgb = 0xFFFFFF;
                 _swFov.Rgb = 0xF0B43C;
             };
             c2.Controls.Add(reset);
-            Label tip = NewLabel("Colours can also be typed in apphost.ini as RRGGBB (for example enemy=FF4040).", 8.2f, FontStyle.Regular, UiTheme.Muted, 16, 152, c2.Width - 32, 60);
+            Label tip = NewDesc("Colours can also be typed in apphost.ini as RRGGBB (for example enemy=FF4040).", 16, 152, c2.Width - 32, 50);
             c2.Controls.Add(tip);
         }
 
@@ -693,8 +699,6 @@ namespace CFESP
             cfg.Tracelines = _tTraces.Checked;
             cfg.HeadMarker = _tHead.Checked;
             cfg.Skeleton = _tSkeleton.Checked;
-            cfg.TeamFilter = _tTeamFilter.Checked;
-            cfg.ShowAllies = _tAllies.Checked;
             cfg.Radar = _tRadar.Checked;
             cfg.ShowStatus = _tStatus.Checked;
             cfg.BoxStyle = _bBoxStyle.Tag is int ? (int)_bBoxStyle.Tag : _boxStyle;
@@ -705,11 +709,9 @@ namespace CFESP
             cfg.AimSmooth = _sSmooth.Value;
             cfg.DrawFov = _tDrawFov.Checked;
             cfg.FovSize = _sFovSize.Value;
-            cfg.RecoilControl = _tRecoil.Checked;
-            cfg.RecoilStrength = _sRecoilStrength.Value;
+            cfg.RecoilMode = _bRecoilMode.Tag is int ? (int)_bRecoilMode.Tag : _cfg.RecoilMode;
 
             cfg.EnemyColor = _swEnemy.Rgb;
-            cfg.AllyColor = _swAlly.Rgb;
             cfg.NameColor = _swName.Rgb;
             cfg.LineColor = _swLine.Rgb;
             cfg.HeadColor = _swHead.Rgb;

@@ -10,20 +10,15 @@ process, so the reader uses a kernel read/write primitive instead:
   (no injection into the game, no writes to game memory, no usermode `ReadProcessMemory` on the game);
 * the tool paints a click-through, never-focused, topmost layered overlay over the game's client area.
 
-Features: 2D boxes (full / corner / filled), health bars, names, distances, tracelines, head markers,
-skeleton (bone lines when bone data is available, otherwise a stick figure built from the projected
-foot/head positions), team colours and team filter, max-distance filter, optional radar, FOV circle,
-external mouse aimbot with selectable aim key / target / smoothing, mouse-based recoil control,
-hotkeys, a dark themed startup feature picker (Visuals / Aimbot / Colors) and an INI config that is
-generated on first run. There is no in-game menu: the picker is shown once before the overlay starts,
-and ESP toggles can still be changed with F1–F11 in game.
-
-Fullscreen: the overlay follows the game window's client rectangle every frame (`GetClientRect` +
-`ClientToScreen`) and re-asserts topmost, so it works in windowed, borderless and Windows-composed
-fullscreen modes. With `borderless_fullscreen=1` (default, `[general]`) a bordered windowed game
-window is converted into a borderless fullscreen window on its monitor so the overlay always sits on
-top; exclusive Direct3D fullscreen windows are left untouched (Windows cannot draw an external
-layered window over a true exclusive-fullscreen swapchain).
+Features: **enemies only** (teammates and dead players never get ESP or aim), 2D boxes (full / corner /
+filled), health bars, names, distances in metres, tracelines, head markers, a body-aligned stick
+skeleton, max-distance filter, optional enemy-only radar, FOV circle, external mouse aimbot with
+selectable aim key / target / smoothing, recoil compensation with two modes (Off / Light), hotkeys, a
+dark themed startup picker with a plain-language description under every option (Visuals / Aimbot /
+Colors) and an INI config generated on first run. The overlay follows the game's client area in
+whatever window mode the game uses and never resizes or restyles the game window. The tool closes
+itself automatically when CrossFire closes, unloading the driver. There is no in-game menu: the picker
+is shown once before the overlay starts, and ESP toggles can still be changed with F1–F11 in game.
 
 > **Use at your own risk — disposable accounts only.**
 > CrossFire runs XIGNCODE3 and Z8Games bans accounts for ESP/overlay/memory-reading tools. The tool
@@ -94,7 +89,7 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 
 | Command | What it does |
 |---|---|
-| `run.cmd` | Elevates once via UAC, stages the driver file under its neutral name if needed, starts `AppHost.exe`. Before **Done**, close MSI Afterburner and RivaTuner Statistics Server (RTSS) completely from the notification area/tray: they keep the `RTCore64` device busy and RTSS is hooked into the game. The tool never closes them for you (that crashed the game once); the picker shows a warning and returns until they are gone. |
+| `run.cmd` | One-click launcher: builds `AppHost.exe` on first use, elevates once via UAC, stages the driver file under its neutral name if needed and starts `AppHost.exe`. Before **Done**, close MSI Afterburner and RivaTuner Statistics Server (RTSS) completely from the notification area/tray: they keep the `RTCore64` device busy and RTSS is hooked into the game. The tool never closes them for you (that crashed the game once); the picker shows a warning and returns until they are gone. |
 | `dist\AppHost.exe` | Same, self-elevates via UAC if started non-elevated. If the staged driver file is absent, the app writes it itself; some AV products block loading a driver written by the same process (`StartService error 225`), in which case use `run.cmd` or copy `driver\drv.sys` to `%SystemRoot%\System32\drivers\winapphlp.sys` elevated once. |
 | Picker → **Done** | Dark themed picker with **Visuals**, **Aimbot** and **Colors** tabs (toggle switches, sliders, box-style/target selectors, colour swatches, key-capture dialog). Saves the selected features to `dist\apphost.ini` and starts the reader + overlay. The driver is **not** loaded while the picker is open or while `crossfire.exe` is not running. |
 | Picker → **Exit** | Quits without touching the driver. |
@@ -110,19 +105,22 @@ Put the signed image at `driver\drv.sys`, run `build.cmd`, then:
 
 **Recommended order in game:** close MSI Afterburner / RTSS (tray icon → Exit), start the game and
 log in with the tool closed, let XIGNCODE3 startup checks finish and enter a match, then start
-`AppHost.exe` via `run.cmd` and press **Done**. When the game exits, the reader unloads the driver
-and restores the MSI `RTCore64` service while the tool keeps waiting; if you exit the tool first,
-hold **END** for about one second. After exiting, restart Afterburner / RTSS yourself if you want
-the OSD back.
+`AppHost.exe` via `run.cmd` and press **Done**. When the game exits, the tool unloads the driver,
+restores the MSI `RTCore64` service and closes itself automatically; to stop it while the game is
+still open, hold **END** for about one second. After exiting, restart Afterburner / RTSS yourself if
+you want the OSD back.
 
 **Elevation matters.** `patcher_cf.exe` requires administrator and starts the game at High integrity.
 `AppHost.exe` needs administrator rights for the kernel backend and self-elevates when needed. The
 legacy usermode diagnostic `--diag` is kept only for offline/non-game use: it refuses to run when
 `crossfire.exe` is running.
 
-**Display mode.** The overlay uses `UpdateLayeredWindow` (DWM). Use the game in windowed or borderless
-mode; in exclusive fullscreen the overlay may be covered by the swap chain. It is only shown while a
-window of the game process is in the foreground and not minimised.
+**Display mode.** The overlay uses `UpdateLayeredWindow` (DWM) and simply tracks the game's client
+rectangle (`GetClientRect` + `ClientToScreen`) with per-monitor DPI awareness. It never calls
+`SetWindowLongPtr`/`SetWindowPos` on the game, so it does not resize, restyle or move the game window.
+In windowed and borderless modes the overlay is composed on top; in exclusive fullscreen the game's
+swap chain may cover any external overlay. It is only shown while a window of the game process is in
+the foreground and not minimised.
 
 **Exit.** Hold **END** for about one second (F12 saves the INI first if you want to keep your toggles).
 On clean exit the tool stops and deletes its service and restores the MSI `RTCore64` service.
@@ -133,7 +131,7 @@ On clean exit the tool stops and deletes its service and restores the MSI `RTCor
 |---|---|---|---|
 | F1 | master switch | F7 | head marker (filled circle) |
 | F2 | boxes | F8 | skeleton (bones) |
-| F3 | names | F9 | team filter (hide teammates) |
+| F3 | names | F9 | FOV circle |
 | F4 | health bars | F10 | radar |
 | F5 | distance | F11 | on-screen status text |
 | F6 | tracelines | F12 | save `apphost.ini` |
@@ -143,8 +141,9 @@ Hotkeys are polled with `GetAsyncKeyState`; no keyboard hooks are installed.
 ## 3.1 Aimbot, FOV circle and recoil control
 
 All three are configured in the **Aimbot** tab of the picker (and in `[aimbot]` / `[colors]` in
-`apphost.ini`). They are off or cosmetic by default: `aim_enabled=0`, `draw_fov=1` (150 px gold
-circle), `recoil_control=0`.
+`apphost.ini`). They are off or cosmetic by default: `aim_enabled=0`, `draw_fov=1` (75 px gold
+circle), `recoil_mode=0` (off). Aimbot and recoil only act when the local player is alive, and aim
+targets are living enemies only.
 
 * **FOV circle** – drawn around the centre of the game client (same centre the aimbot uses) with
   radius `fov_size` in client pixels and colour `fov` (Colors tab). `draw_fov=0` hides it. It is also
@@ -155,23 +154,28 @@ circle), `recoil_control=0`.
   * `aim_key`: any keyboard key or mouse button, chosen with the key-capture dialog in the picker
     (`1` = left mouse, `2` = right mouse, `4` = middle, `5`/`6` = Mouse 4/5, or a virtual-key code;
     names such as `lmb`, `rmb`, `mouse5` are also accepted in the ini).
-  * `aim_target`: `0` = head (head bone), `1` = chest (30 % down from head toward feet).
+  * `aim_target`: `0` = head centre (93 % of body height from the feet), `1` = chest (68 % of body
+    height from the feet).
   * `aim_smooth`: 1 (fastest) to 20 (slowest). Movement per frame is `delta / (smooth + 1)`, capped at
     60 px per frame, with fractional-pixel accumulation. Because it is a closed feedback loop it keeps
     correcting every frame while the key is held; tune it together with your in-game mouse sensitivity.
-  * Teammates are never targeted. The current target is kept with hysteresis until it leaves the FOV or
-    another enemy is clearly closer to the crosshair.
+  * Teammates, the local player and dead players are never targeted (the engine does not even list
+    them in the snapshot; the aimbot also checks `IsEnemy` and `Health > 0` itself). The current
+    target is kept with hysteresis until it leaves the FOV or another enemy is clearly closer to the
+    crosshair.
   * It only runs when the game window is the foreground window; `SendInput` moves the desktop mouse,
     so it is intended for windowed / borderless mode like the overlay. If your in-game sensitivity is
     high, lower `aim_smooth` toward 1 or raise it if the crosshair overshoots.
   * There is no visibility/occlusion check (it only has the same player list as the ESP), so it can
     pull toward enemies behind cover.
-* **Recoil control** – when `recoil_control=1`, while the left mouse button (fire) is held and the
-  game is foreground, the tool nudges the mouse downward by `30 px/s * recoil_strength / 100` (35 %
-  default ≈ 10.5 px/s). This is a mouse-based compensation, not true memory no-recoil: it reduces
-  climb a little and can be tuned or turned off (`recoil_strength=0`). It does not write game memory.
-* **Colours** – the Colors tab has swatches (native colour picker) for Enemy, Ally, Name, Traceline,
-  Head marker and FOV circle, plus a "Reset colours" button.
+* **Recoil compensation** – two modes only (`recoil_mode`): `0` = **Off** (the mouse is never moved
+  for recoil) and `1` = **Light** (while the left mouse button / fire is held and the game is
+  foreground, the tool nudges the mouse down gently by `12 px/s`, with fractional-pixel accumulation
+  and no tuning slider). This is a mouse-based compensation, not true memory no-recoil, and it does
+  not write game memory. The legacy `recoil_control` key is still read for old INI files.
+* **Colours** – the Colors tab has swatches (native colour picker) for Enemy, Name, Traceline, Head
+  marker and FOV circle, plus a "Reset colours" button. Ally colours are gone because teammates are
+  never drawn.
 * **Footprint / detection** – an aimbot that moves your mouse is far more obvious in-game and to
   anti-cheat / reports than a pure overlay. The same disposable-account rules apply; nothing here is
   undetectable.
@@ -235,11 +239,11 @@ Operational advice (reduces exposure, does not eliminate it):
 
 ```ini
 [general]
-data_hz=120          # reader thread frequency
+data_hz=15           # reader thread frequency (low rate keeps kernel page reads cheap)
 render_fps=60        # overlay refresh rate
 show_status=0        # on-screen status/hotkey panel (F11); off by default, keep off in real games
 
-[esp]
+[esp]                # enemies only: teammates and dead players are never drawn
 master=1
 boxes=1
 box_style=1          # 0=full box, 1=corner brackets, 2=filled + outline
@@ -248,30 +252,26 @@ names=1
 health=1
 distance=1
 tracelines=0
-head_marker=1
-skeleton=0
-team_filter=0        # 1 = hide teammates
+head_marker=0
+skeleton=1
 max_distance=0       # metres, 0 = unlimited
-show_allies=1
 
 [radar]
 radar=0
-radar_range=50
+radar_range=50       # metres
 radar_size=150
 
 [aimbot]
-aim_enabled=0        # hold aim_key to pull the mouse toward the target
-aim_key=2            # 1=LMB 2=RMB 4=MMB 5/6=Mouse4/5, or any virtual-key code
+aim_enabled=1        # hold aim_key to pull the mouse toward a living enemy
+aim_key=5            # 1=LMB 2=RMB 4=MMB 5/6=Mouse4/5, or any virtual-key code
 aim_smooth=3         # 1 = fastest .. 20 = slowest
 aim_target=0         # 0=head 1=chest
 draw_fov=1           # draw the FOV circle around the screen centre
-fov_size=150         # circle radius in client pixels
-recoil_control=0     # mouse-based recoil compensation while firing
-recoil_strength=35   # 0..100 %
+fov_size=75          # circle radius in client pixels
+recoil_mode=0        # 0=off, 1=light (gentle mouse nudge while firing)
 
 [colors]             # RRGGBB
 enemy=FF4040
-ally=50DC78
 name=FFFFFF
 line=FFFFFF
 head=FFFFFF
@@ -281,8 +281,12 @@ fov=F0B43C
 ...
 ```
 
-Colours can also be given as `R,G,B`. Teammates are coloured with `ally`, enemies with `enemy`.
-Team values seen in the game: `1` = GR, `2` = BL.
+Colours can also be given as `R,G,B`. Team values seen in the game: `1` = GR, `2` = BL. Old keys
+(`team_filter`, `show_allies`, `borderless_fullscreen`, `recoil_control`, `recoil_strength`) are
+ignored (recoil_control is mapped to Off/Light for compatibility) because ESP and aim are always
+enemies-only and the game window is never modified. World units are inches (`head_height=72` =
+6 ft); distances are converted with `0.0254 m` per unit and `eye_height=64` is the camera height
+fallback above the feet.
 
 ## 5. How it works
 

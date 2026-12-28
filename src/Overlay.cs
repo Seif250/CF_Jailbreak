@@ -211,6 +211,8 @@ namespace CFESP
 
             while (!token.IsCancellationRequested && !_closeRequested)
             {
+                // Close the tool automatically when the game process exits (no background leftovers).
+                if (!demo && engine != null && engine.GameExited) break;
                 try
                 {
                     if (pollHotkeys != null) pollHotkeys();
@@ -251,8 +253,7 @@ namespace CFESP
                         snap = cur;
                         if (engine.Pid != 0 && cur.Attached)
                         {
-                            if (frameCounter % 15 == 0 || _gameHwnd == IntPtr.Zero) RefreshGameWindow(engine.Pid);
-                            if (_gameHwnd != IntPtr.Zero) EnsureBorderless(_gameHwnd, cfg.BorderlessFullscreen);
+                            if (frameCounter % 5 == 0 || _gameHwnd == IntPtr.Zero) RefreshGameWindow(engine.Pid);
                             Native.RECT cr;
                             if (_gameHwnd != IntPtr.Zero && !Native.IsIconic(_gameHwnd) && Native.GetClientRect(_gameHwnd, out cr))
                             {
@@ -378,48 +379,6 @@ namespace CFESP
             {
                 _gameHwnd = IntPtr.Zero;
             }
-        }
-
-        private IntPtr _styleHwnd = IntPtr.Zero;
-        private int _styleTick;
-
-        // Optional: turn a bordered windowed game into a borderless fullscreen window covering its monitor.
-        // Borderless/windowed-fullscreen games are composed by DWM, so the layered overlay stays visible on top.
-        // Exclusive-fullscreen windows already use WS_POPUP without caption, so they are left untouched.
-        private void EnsureBorderless(IntPtr game, bool enable)
-        {
-            if (!enable || game == IntPtr.Zero) return;
-            int now = Environment.TickCount;
-            if (game == _styleHwnd && unchecked(now - _styleTick) >= 0 && unchecked(now - _styleTick) < 1500) return;
-            _styleTick = now;
-            const long WS_POPUP = 0x80000000L;
-            const long WS_VISIBLE = 0x10000000L;
-            const long WS_CAPTION = 0x00C00000L;
-            const long WS_THICKFRAME = 0x00040000L;
-            IntPtr stPtr = Native.GetWindowLongPtr(game, -16);
-            IntPtr exPtr = Native.GetWindowLongPtr(game, -20);
-            if (stPtr == IntPtr.Zero) return;
-            long st = stPtr.ToInt64();
-            long ex = exPtr.ToInt64();
-            bool borderless = (st & WS_POPUP) != 0 && (st & WS_CAPTION) == 0 && (st & WS_THICKFRAME) == 0;
-            if (borderless) return;
-            IntPtr mon = Native.MonitorFromWindow(game, 2);
-            Native.MONITORINFO mi = new Native.MONITORINFO();
-            mi.cbSize = (uint)Marshal.SizeOf(typeof(Native.MONITORINFO));
-            if (mon == IntPtr.Zero || !Native.GetMonitorInfo(mon, ref mi)) return;
-            int mw = mi.rcMonitor.Right - mi.rcMonitor.Left;
-            int mh = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
-            if (mw < 320 || mh < 240) return;
-            long wantStyle = WS_POPUP | WS_VISIBLE;
-            long wantEx = ex & ~(0x00000100L | 0x00000200L | 0x00000001L);
-            Log.Info("borderless: hwnd=0x" + game.ToString("X") + " oldStyle=0x" + st.ToString("X") + " oldEx=0x" + ex.ToString("X")
-                + " -> monitor " + mw + "x" + mh + " at " + mi.rcMonitor.Left + "," + mi.rcMonitor.Top);
-            Native.SetWindowLongPtr(game, -16, new IntPtr(wantStyle));
-            Native.SetWindowLongPtr(game, -20, new IntPtr(wantEx));
-            Native.SetWindowPos(game, IntPtr.Zero, mi.rcMonitor.Left, mi.rcMonitor.Top, mw, mh,
-                0x0004 | 0x0020 | 0x0040); // SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW
-            _styleHwnd = game;
-            _styleTick = now;
         }
 
         private IntPtr _candidateHwnd;
