@@ -1,7 +1,7 @@
 # Status and research notes (2026-12-29)
 
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
-Previous pushed commit: `0cb2108` (60 fps rendering, cached GDI+, 20 Hz adaptive reads).
+Latest pushed commit: `0635171` (priority #3 aimbot/recoil tuning); previous: `abf72cb` (dead flag + driver cleanup), `0cb2108` (60 fps render, 20 Hz reads).
 
 ## 2026-12-29 late update 4: priority #3 — aimbot/recoil feel, lead tuning, reload pause
 
