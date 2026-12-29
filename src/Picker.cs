@@ -619,16 +619,16 @@ namespace CFESP
             };
             c1.Controls.Add(_bAimKey);
 
-            _sSmooth = AddSliderRow(c1, "Smooth", "1 = fast and snappy, 20 = slow and soft", 1, 20, _cfg.AimSmooth, 208);
+            _sSmooth = AddSliderRow(c1, "Smooth", "1 = fast and snappy, 20 = slow and soft (ramps in/out smoothly)", 1, 20, _cfg.AimSmooth, 208);
             _tDrawFov = AddToggleRow(c1, "Draw FOV circle", "Circle around the screen centre", _cfg.DrawFov, 286);
             _sFovSize = AddSliderRow(c1, "FOV size (pixels)", "Only enemies inside this circle are targeted", 20, 600, _cfg.FovSize, 340);
 
             Panel c2 = NewCard(_pageAimbot, "Recoil", 322, 84, 285, 250);
             _bRecoilMode = AddCycleRow(c2, "Recoil compensation", "Off = no help; Light = gentle pull down while firing", new string[] { "Off", "Light" }, _cfg.RecoilMode, 50);
-            Label info = NewDesc("Off: the gun behaves normally, nothing moves the mouse.\r\n\r\nLight: while you hold the fire button, the mouse is nudged down slightly (about 12 pixels per second) to soften recoil. It is mouse-based only: no game memory is written.", 16, 112, c2.Width - 32, 120);
+            Label info = NewDesc("Off: the gun behaves normally, nothing moves the mouse.\r\n\r\nLight: while you hold the fire button, the mouse is nudged down slightly (about 12 pixels per second) to soften recoil. It pauses briefly when you press reload (R). It is mouse-based only: no game memory is written.", 16, 112, c2.Width - 32, 130);
             c2.Controls.Add(info);
 
-            Label foot = NewLabel("The aim key can be any keyboard key or mouse button (Mouse 1 = left button). Aimbot and recoil work only while the game is the foreground window.", 7.8f, FontStyle.Regular, UiTheme.Muted, 23, 574, 590, 20);
+            Label foot = NewLabel("Aimbot and recoil work only while the game is the foreground window. Advanced tuning (aim_lead_ms, aim_lead_scale, reload_key, reload_pause_ms) is in apphost.ini.", 7.8f, FontStyle.Regular, UiTheme.Muted, 23, 566, 590, 30);
             _pageAimbot.Controls.Add(foot);
         }
 

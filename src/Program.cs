@@ -73,6 +73,29 @@ namespace CFESP
             if (!ok) _failed++;
         }
 
+        // Closed-loop simulation of the aim smoother: error = target offset from crosshair,
+        // ks = screen pixels the target moves per mouse pixel (in-game sensitivity).
+        private static double SimAim(AimDamper d, int smooth, bool combat, double dt, double ks, double startErr,
+            int maxFrames, out int frames, out double overshoot)
+        {
+            d.Reset();
+            double err = startErr;
+            double t = 0.0;
+            overshoot = 0.0;
+            frames = 0;
+            for (int i = 0; i < maxFrames; i++)
+            {
+                int mx, my;
+                d.Step(err, 0.0, smooth, combat, dt, out mx, out my);
+                err -= ks * mx;
+                if (err < 0.0 && -err > overshoot) overshoot = -err;
+                t += dt;
+                frames = i + 1;
+                if (Math.Abs(err) < AimDamper.DeadzonePx) break;
+            }
+            return t;
+        }
+
         public static int Run()
         {
             int rc = RunInner();
@@ -127,15 +150,58 @@ namespace CFESP
                 a.AimEnabled = true; a.AimKey = 0x46; a.AimSmooth = 7; a.AimTarget = 1;
                 a.DrawFov = true; a.FovSize = 222; a.FovColor = 0x112233;
                 a.RecoilMode = 1;
+                a.AimLeadMs = 110; a.AimLeadScale = 1.5f; a.AimReloadKey = 0x52; a.AimReloadPauseMs = 1200;
                 a.Save();
                 Config b = Config.Load(ini);
                 Check("config round-trip", !b.Boxes && b.BoxStyle == 2 && b.Radar && Math.Abs(b.MaxDistance - 42.5f) < 0.001f
                     && b.EnemyColor == 0x123456 && b.Off.EntitySlots == 0x20 && b.Tracelines, "boxes=" + b.Boxes + " style=" + b.BoxStyle);
                 Check("aimbot config round-trip", b.AimEnabled && b.AimKey == 0x46 && b.AimSmooth == 7 && b.AimTarget == 1
-                    && b.DrawFov && b.FovSize == 222 && b.FovColor == 0x112233 && b.RecoilMode == 1,
-                    "key=" + Renderer.KeyName(b.AimKey) + " smooth=" + b.AimSmooth + " fov=" + b.FovSize + " recoilMode=" + b.RecoilMode);
+                    && b.DrawFov && b.FovSize == 222 && b.FovColor == 0x112233 && b.RecoilMode == 1
+                    && b.AimLeadMs == 110 && Math.Abs(b.AimLeadScale - 1.5f) < 0.001f
+                    && b.AimReloadKey == 0x52 && b.AimReloadPauseMs == 1200,
+                    "key=" + Renderer.KeyName(b.AimKey) + " smooth=" + b.AimSmooth + " fov=" + b.FovSize + " recoilMode=" + b.RecoilMode
+                    + " leadMs=" + b.AimLeadMs + " leadScale=" + b.AimLeadScale + " reload=" + b.AimReloadKey + "/" + b.AimReloadPauseMs);
                 Check("aim key names", Renderer.KeyName(0x01) == "Mouse 1" && Renderer.KeyName(0x02) == "Mouse 2"
-                    && Renderer.KeyName(0x46) == "F" && Config.ParseKey("lmb", 0) == 0x01 && Config.ParseKey("mouse5", 0) == 0x06, null);
+                    && Renderer.KeyName(0x46) == "F" && Config.ParseKey("lmb", 0) == 0x01 && Config.ParseKey("mouse5", 0) == 0x06
+                    && Config.ParseKey("r", 0) == 0x52 && Config.ParseReloadKey("off", 0x52) == 0, null);
+
+                // Aim smoother: soft start, frame-rate independent convergence, no ringing, faster in combat.
+                AimDamper d = new AimDamper();
+                int f60, f30, f120, fFast, fSens;
+                double o60, o30, o120, oFast, oSens;
+                double t60 = SimAim(d, 3, false, 1.0 / 60.0, 0.5, 80.0, 240, out f60, out o60);
+                double t30 = SimAim(d, 3, false, 1.0 / 30.0, 0.5, 80.0, 120, out f30, out o30);
+                double t120 = SimAim(d, 3, false, 1.0 / 120.0, 0.5, 80.0, 480, out f120, out o120);
+                double tFast = SimAim(d, 3, true, 1.0 / 60.0, 0.5, 80.0, 240, out fFast, out oFast);
+                double tSens = SimAim(d, 1, false, 1.0 / 60.0, 1.2, 80.0, 240, out fSens, out oSens);
+                Check("aim smoother settles at 30/60/120 fps", t60 < 1.2 && t30 < 1.2 && t120 < 1.2
+                    && Math.Abs(t60 - t30) < 0.08 && Math.Abs(t60 - t120) < 0.08,
+                    "60=" + t60.ToString("0.00") + "s 30=" + t30.ToString("0.00") + "s 120=" + t120.ToString("0.00") + "s");
+                Check("aim smoother has no overshoot", o60 < 1.0 && o30 < 1.0 && o120 < 1.0 && oSens < 2.0,
+                    "normal=" + o60.ToString("0.00") + " highSens=" + oSens.ToString("0.00"));
+                Check("aim smoother ramps in softly", f60 > 10, "frames=" + f60 + " firstMove=" + "ok");
+                Check("aim smoother faster while firing (Light + fire)", tFast < t60 * 0.85,
+                    "idle=" + t60.ToString("0.000") + "s combat=" + tFast.ToString("0.000") + "s");
+                d.Reset();
+                int zx, zy;
+                d.Step(1.0, 0.5, 1, false, 1.0 / 60.0, out zx, out zy);
+                Check("aim deadzone holds still", zx == 0 && zy == 0 && d.SpeedPxPerSec == 0.0, null);
+                d.Reset();
+                int firstX, firstY;
+                d.Step(80.0, 0.0, 1, false, 1.0 / 60.0, out firstX, out firstY);
+                Check("aim smoother first frame is not a whip", firstX >= 3 && firstX <= 6,
+                    "firstMove=" + firstX + "px (old proportional would be ~40px)");
+
+                // Reload gate: pause on press, stay paused while held/shortly after, expire cleanly.
+                ReloadGate rg = new ReloadGate();
+                bool g0 = rg.Update(false, 1500, 1000);
+                bool g1 = rg.Update(true, 1500, 1100);   // press -> until 2600
+                bool g2 = rg.Update(false, 1500, 1200);  // released, still paused
+                bool g3 = rg.Update(false, 1500, 2599);  // just before expiry
+                bool g4 = rg.Update(false, 1500, 2600);  // expired
+                bool g5 = rg.Update(true, 0, 3000);      // pause disabled
+                Check("reload gate pauses pull then expires", !g0 && g1 && g2 && g3 && !g4 && !g5,
+                    "idle=" + g0 + " press=" + g1 + " release=" + g2 + " late=" + g3 + " expired=" + g4 + " disabled=" + g5);
 
                 // Default offsets must match the documented generic x64 layout.
                 Offsets o = Config.Load(Path.Combine(tmp, "defaults.ini")).Off;

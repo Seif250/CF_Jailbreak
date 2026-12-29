@@ -13,7 +13,8 @@ process, so the reader uses a kernel read/write primitive instead:
 Features: **enemies only** (teammates and dead players never get ESP or aim), 2D boxes (full / corner /
 filled), health bars, names, distances in metres, tracelines, head markers, a body-aligned stick
 skeleton, max-distance filter, optional enemy-only radar, FOV circle, external mouse aimbot with
-selectable aim key / target / smoothing, recoil compensation with two modes (Off / Light), hotkeys, a
+selectable aim key / target / smoothing (smoothed acceleration and braking, velocity lead tuning),
+recoil compensation with two modes (Off / Light; pauses while reloading), hotkeys, a
 dark themed startup picker with a plain-language description under every option (Visuals / Aimbot /
 Colors) and an INI config generated on first run. The overlay follows the game's client area in
 whatever window mode the game uses and never resizes or restyles the game window. The tool closes
@@ -157,23 +158,39 @@ targets are living enemies only.
     names such as `lmb`, `rmb`, `mouse5` are also accepted in the ini).
   * `aim_target`: `0` = head centre (93 % of body height from the feet), `1` = chest (68 % of body
     height from the feet).
-  * `aim_smooth`: 1 (fastest) to 20 (slowest). Movement per frame is `delta / (smooth + 1)`, capped at
-    60 px per frame, with fractional-pixel accumulation. Because it is a closed feedback loop it keeps
-    correcting every frame while the key is held; tune it together with your in-game mouse sensitivity.
+  * `aim_smooth`: 1 (fastest) to 20 (slowest). The aim velocity ramps toward `error / (smooth + 1)`
+    (in px per 1/60 s frame) with a soft acceleration limit (`4 px/frame²`), a stronger braking limit
+    (`8 px/frame²`) when slowing down near the target, and a reverse-direction damp (`×0.2`) so the
+    crosshair settles without ringing. Speed is capped at 60 px per 1/60 s frame, fractional pixels
+    are accumulated, and motion stops inside a 1.5 px deadzone. The ramp is frame-time independent
+    (30/60/120 fps settle the same way); tune `aim_smooth` together with your in-game sensitivity.
+  * `aim_lead_ms` (default `70`, 0–200) and `aim_lead_scale` (default `1`, 0–2.5): moving targets are
+    led along their smoothed velocity for `min(snapshot age, aim_lead_ms) × aim_lead_scale`. Set
+    `aim_lead_scale=0` to disable lead, or lower it if the crosshair overshoots strafing enemies.
   * Teammates, the local player and dead players are never targeted (the engine does not even list
-    them in the snapshot; the aimbot also checks `IsEnemy` and `Health > 0` itself). The current
-    target is kept with hysteresis until it leaves the FOV or another enemy is clearly closer to the
-    crosshair.
+    them in the snapshot; the aimbot also checks `IsEnemy` and `Health > 0` itself). Every frame
+    picks the living enemy strictly nearest to the crosshair centre inside the FOV circle (no
+    hysteresis), so a nearer enemy entering the circle takes over immediately. Snapshots older than
+    400 ms are ignored instead of pulling toward a stale position.
+  * While firing with recoil **Light**, the aim ramp doubles (`×2`) and a gentle extra downward pull
+    (~20 px/s) is applied continuously on top of the base Light recoil, even on frames where the
+    aim slide emits no pixel. It resets immediately when the target is lost or fire is released.
+  * Reload handling is input-based: pressing `reload_key` (default `R` = `82`) pauses the downward
+    recoil pull and combat boost for `reload_pause_ms` (default `1800`, 0 = off). The aim itself
+    keeps tracking. Local death or a focus/alt-tab gap resets all aim/recoil/reload state at once.
   * It only runs when the game window is the foreground window; `SendInput` moves the desktop mouse,
     so it is intended for windowed / borderless mode like the overlay. If your in-game sensitivity is
-    high, lower `aim_smooth` toward 1 or raise it if the crosshair overshoots.
+    high, raise `aim_smooth` toward 2–4; use 1 for the fastest snap.
   * There is no visibility/occlusion check (it only has the same player list as the ESP), so it can
     pull toward enemies behind cover.
 * **Recoil compensation** – two modes only (`recoil_mode`): `0` = **Off** (the mouse is never moved
   for recoil) and `1` = **Light** (while the left mouse button / fire is held and the game is
   foreground, the tool nudges the mouse down gently by `12 px/s`, with fractional-pixel accumulation
-  and no tuning slider). This is a mouse-based compensation, not true memory no-recoil, and it does
-  not write game memory. The legacy `recoil_control` key is still read for old INI files.
+  and no tuning slider). Pressing the reload key pauses the downward pull for `reload_pause_ms`.
+  Combined with aim, the additional ~20 px/s pull described above applies while aiming and firing a
+  target. This is a mouse-based compensation, not true memory no-recoil, and it does not write game
+  memory; per-weapon recoil profiles are not implemented because the weapon-ID offset has not been
+  verified on this build. The legacy `recoil_control` key is still read for old INI files.
 * **Colours** – the Colors tab has swatches (native colour picker) for Enemy, Name, Traceline, Head
   marker and FOV circle, plus a "Reset colours" button. Ally colours are gone because teammates are
   never drawn.
@@ -240,7 +257,7 @@ Operational advice (reduces exposure, does not eliminate it):
 
 ```ini
 [general]
-data_hz=15           # reader thread frequency (low rate keeps kernel page reads cheap)
+data_hz=20           # reader thread frequency (low rate keeps kernel page reads cheap)
 render_fps=60        # overlay refresh rate
 show_status=0        # on-screen status/hotkey panel (F11); off by default, keep off in real games
 
@@ -270,6 +287,10 @@ aim_target=0         # 0=head 1=chest
 draw_fov=1           # draw the FOV circle around the screen centre
 fov_size=75          # circle radius in client pixels
 recoil_mode=0        # 0=off, 1=light (gentle mouse nudge while firing)
+aim_lead_ms=70       # max snapshot age (ms) used to lead moving targets
+aim_lead_scale=1     # 0=no lead, 1=full velocity lead (up to 2.5)
+reload_key=82        # VK code of reload (R=82); 0=off
+reload_pause_ms=1800 # pause downward recoil pull after pressing reload
 
 [colors]             # RRGGBB
 enemy=FF4040
@@ -507,7 +528,8 @@ Still unverified and to be checked in the first live test with a disposable acco
 | Skeleton/box still visible after a player dies | The engine now combines HP with the 1-byte `CharacFX` dead flag (`charfx_dead=0x760`, `use_dead_flag=1`) every tick; check the log for `alive slot=N ... dead hp=... deadFlag=1` lines. If no `dead` line appears when an enemy dies, `charfx_dead` is wrong for this build (try `use_dead_flag=0` to confirm HP-only). |
 | Server disconnect `[Reason : Disallowed program]` | XIGNCODE3/server-side program check. The render/aim changes only read game memory and do not write; the likely triggers are the kernel read driver (`RTCore64` / `winapphlp`) or another blacklisted process on the machine (debuggers, Cheat Engine/System Informer, etc.). The tool now removes its service/file on every normal exit; if a previous run was interrupted run `cleanup.cmd` (or reboot) so nothing stays loaded while you play without the tool. Kicks/bans remain possible on this approach — use disposable accounts. |
 | Overlay invisible | Use windowed/borderless mode; make sure the game window is the foreground window; check `Game window: hwnd=…` in the log. |
-| Aimbot does not move the mouse | Check `aim_enabled=1`, the aim key is actually held, the game window is foreground and in a match, and the target is inside the FOV circle. If the game ignores `SendInput` or sensitivity is extreme, raise/lower `aim_smooth` or test in borderless mode. |
+| Aimbot does not move the mouse | Check `aim_enabled=1`, the aim key is actually held, the game window is foreground and in a match, and the target is inside the FOV circle. If the game ignores `SendInput` or sensitivity is extreme, raise/lower `aim_smooth` or test in borderless mode. If it overshoots moving targets, lower `aim_lead_scale` (0 disables lead). |
+| Recoil pull stopped unexpectedly | `reload_key` (default R) pauses the downward pull for `reload_pause_ms` after a reload press; set `reload_pause_ms=0` or `reload_key=0` to disable that pause. |
 | FOV circle missing | Enable `draw_fov=1` in the Aimbot tab; it is drawn only while in a match (or in `--demo`). |
 | `UpdateLayeredWindow failed` in log | Overlay surface creation issue; restart the tool. |
 | Machine bugchecked while using an old build | The current `KernelRw` bank design fixes BSODs #4/#5 (`0x50` slot-PTE and `0xA` VirtualProtect-on-forged-PTE). Do not resurrect the old code; never call `VirtualProtect` on forged PTEs. |

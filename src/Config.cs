@@ -110,6 +110,10 @@ namespace CFESP
         public bool DrawFov = true;
         public int FovSize = 75;          // radius in client pixels around screen centre
         public int RecoilMode = 0;        // 0 = off, 1 = light (gentle downward nudge while firing)
+        public int AimLeadMs = 70;        // max snapshot age (ms) used to lead moving targets
+        public float AimLeadScale = 1f;   // 0 = no lead, 1 = full velocity lead (0..2.5)
+        public int AimReloadKey = 0x52;   // VK code of reload key (R); 0 = disable reload pause
+        public int AimReloadPauseMs = 1800; // pause downward recoil pull after reload key press
 
         // [colors] 0xRRGGBB
         public int EnemyColor = 0xFF4040;
@@ -198,6 +202,10 @@ namespace CFESP
                     else if (key == "fov_size") FovSize = ParseInt(val, FovSize);
                     else if (key == "recoil_mode") RecoilMode = ParseRecoilMode(val, RecoilMode);
                     else if (key == "recoil_control") RecoilMode = ParseBool(val, RecoilMode != 0) ? 1 : 0;
+                    else if (key == "aim_lead_ms") AimLeadMs = ParseInt(val, AimLeadMs);
+                    else if (key == "aim_lead_scale") AimLeadScale = ParseFloat(val, AimLeadScale);
+                    else if (key == "reload_key") AimReloadKey = ParseReloadKey(val, AimReloadKey);
+                    else if (key == "reload_pause_ms") AimReloadPauseMs = ParseInt(val, AimReloadPauseMs);
                 }
                 else if (section == "colors")
                 {
@@ -282,6 +290,13 @@ namespace CFESP
             if (FovSize < 20) FovSize = 20;
             if (FovSize > 2000) FovSize = 2000;
             if (RecoilMode < 0 || RecoilMode > 1) RecoilMode = 0;
+            if (AimLeadMs < 0) AimLeadMs = 0;
+            if (AimLeadMs > 200) AimLeadMs = 200;
+            if (AimLeadScale < 0f) AimLeadScale = 0f;
+            if (AimLeadScale > 2.5f) AimLeadScale = 2.5f;
+            if (AimReloadKey < 0 || AimReloadKey > 254) AimReloadKey = 0x52;
+            if (AimReloadPauseMs < 0) AimReloadPauseMs = 0;
+            if (AimReloadPauseMs > 5000) AimReloadPauseMs = 5000;
         }
 
         public void Save()
@@ -322,6 +337,10 @@ namespace CFESP
             sb.AppendLine("draw_fov=" + B(DrawFov));
             sb.AppendLine("fov_size=" + FovSize.ToString(inv) + "          # circle radius in client pixels");
             sb.AppendLine("recoil_mode=" + RecoilMode.ToString(inv) + "       # 0=off 1=light (gentle mouse nudge while firing)");
+            sb.AppendLine("aim_lead_ms=" + AimLeadMs.ToString(inv) + "         # max snapshot age (ms) used to lead moving targets");
+            sb.AppendLine("aim_lead_scale=" + AimLeadScale.ToString("0.##", inv) + "     # 0=no lead 1=full velocity lead (up to 2.5)");
+            sb.AppendLine("reload_key=" + AimReloadKey.ToString(inv) + "         # virtual-key code of reload (R=82); 0=off");
+            sb.AppendLine("reload_pause_ms=" + AimReloadPauseMs.ToString(inv) + "    # pause downward recoil pull this long after reload");
             sb.AppendLine();
             sb.AppendLine("[colors]               # RRGGBB");
             sb.AppendLine("enemy=" + EnemyColor.ToString("X6"));
@@ -465,7 +484,19 @@ namespace CFESP
             if (s == "mmb" || s == "mouse3" || s == "mouse 3" || s == "middle") return 0x04;
             if (s == "mouse4" || s == "mouse 4" || s == "x1" || s == "xbutton1") return 0x05;
             if (s == "mouse5" || s == "mouse 5" || s == "x2" || s == "xbutton2") return 0x06;
+            if (s.Length == 1)
+            {
+                char c = char.ToUpperInvariant(s[0]);
+                if (c >= 'A' && c <= 'Z') return (int)c;
+            }
             return ParseInt(s, def);
+        }
+
+        public static int ParseReloadKey(string s, int def)
+        {
+            s = s.Trim().ToLowerInvariant();
+            if (s == "off" || s == "none" || s == "0" || s == "false") return 0;
+            return ParseKey(s, def);
         }
 
         private static int ParseTarget(string s, int def)

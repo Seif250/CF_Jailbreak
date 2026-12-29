@@ -3,6 +3,38 @@
 Project: `CF_Jailbreak` / local folder `CrossfireESP`. Public repo: `https://github.com/Seif250/CF_Jailbreak`.
 Previous pushed commit: `0cb2108` (60 fps rendering, cached GDI+, 20 Hz adaptive reads).
 
+## 2026-12-29 late update 4: priority #3 — aimbot/recoil feel, lead tuning, reload pause
+
+* **Smoothed acceleration/deceleration aim (`AimDamper`).** The old per-frame step
+  `delta / (smooth + 1)` (instant jump, fixed 60 px cap) is replaced by a frame-time independent
+  velocity ramp: desired velocity `error / (smooth + 1)` in px per 1/60 s frame, acceleration limited
+  to `4 px/frame²`, braking to `8 px/frame²` when slowing down, instant brake on error-sign reversal
+  (`×0.2`), max speed `60 px/frame`, 1.5 px deadzone, fractional-pixel accumulator. Works the same
+  at 30/60/120+ FPS; a focus/alt-tab gap > 250 ms resets the damper so the mouse never lurches on
+  return. While firing with recoil Light the aim ramp doubles (`×2`, capped at 0.9 gain) — still
+  smoothed, no longer a raw per-frame jump.
+* **Velocity lead tuning.** New `aim_lead_ms` (default 70, max 200) and `aim_lead_scale` (default 1,
+  max 2.5) scale the existing snapshot-age lead; `aim_lead_scale=0` disables lead. Snapshots older
+  than 400 ms are ignored instead of aiming at a frozen screen position.
+* **Reload / death handling.** Input-based reload gate (`reload_key=82` = R, `reload_pause_ms=1800`)
+  pauses the Light downward pull and the combat boost for the reload window; aim keeps tracking.
+  Local death, leaving the match, or a focus gap resets aim, recoil, combat-pull and reload state.
+  `R` can be changed to any VK or `0` to disable the pause. This is an input heuristic because no
+  ammo/reload offset has been verified on this build.
+* **Combined aim + Light fire.** The extra ~20 px/s downward counter-pull now runs every frame while
+  a target is tracked and fire is held (previously it only ran on frames where the aim slide emitted
+  a nonzero pixel), and resets cleanly when the target/fire is lost. Base Light recoil stays 12 px/s.
+* **Target selection unchanged:** strict nearest living enemy to the crosshair inside the FOV circle
+  every frame, no hysteresis; head (0.93 h) / chest (0.68 h) target selection unchanged. Teammates,
+  local player and dead players are still never targeted.
+* **Not done in this pass:** per-weapon recoil profiles. They need the real weapon-ID offset on this
+  build, which is still unverified; adding a guessed offset would be blind probing. Current recoil
+  is the generic Light mode with the reload pause above.
+* **Self-test added:** closed-loop aim simulation at 30/60/120 fps, overshoot/high-sensitivity check,
+  soft-start first-frame check, combat speedup check, deadzone check, reload-gate press/expiry test,
+  and config round-trip for the new keys. Build + `--selftest` pass (`ALL TESTS PASSED`, exit 0).
+  Live feel / reload behaviour still needs a match check by the user.
+
 ## 2026-12-29 late update 3: true death-flag cleanup + no leftover driver
 
 * **Dead players vanish for real (CharacFX dead flag).** The HP getter of `CPlayerInfo3rd` could
